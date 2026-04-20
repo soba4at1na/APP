@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import HTTPException
+
+from app.core.db import db_conn
+
+DEFAULT_SECURITY_SETTINGS: dict[str, str] = {
+    "password_min_length": "8",
+    "password_require_upper": "1",
+    "password_require_digit": "1",
+    "session_hours": "8",
+    "failed_limit": "6",
+    "block_minutes": "15",
+    "login_window_start_hour": "0",
+    "login_window_end_hour": "23",
+    "single_session_per_user": "1",
+    "monitor_enforce_mode": "1",
+    "dlp_warn_score": "40",
+    "dlp_block_score": "80",
+}
+
+
+def ensure_security_settings_seeded() -> None:
+    with db_conn() as conn:
+        for key, value in DEFAULT_SECURITY_SETTINGS.items():
+            conn.execute(
+                """
+                INSERT INTO security_settings (key, value, updated_at)
+                VALUES (?, ?, datetime('now'))
+                ON CONFLICT(key) DO NOTHING
+                """,
+                (key, value),
+            )
+        # Мягкая миграция: ранее стартовое окно было 06:00, переводим дефолт на 00:00.
+        row = conn.execute("SELECT value FROM security_settings WHERE key = 'login_window_start_hour'").fetchone()
+        if row and str(row["value"]).strip() == "6":
+            conn.execute("UPDATE security_settings SET value = '0', updated_at = datetime('now') WHERE key = 'login_window_start_hour'")
+
+
+def get_security_settings() -> dict[str, str]:
+    with db_conn() as conn:
+        rows = conn.execute("SELECT key, value FROM security_settings").fetchall()
+    data = {row["key"]: row["value"] for row in rows}
+    for key, value in DEFAULT_SECURITY_SETTINGS.items():
+        data.setdefault(key, value)
+    return data
+
+
+def get_int_setting(key: str) -> int:
+    raw = get_security_settings().get(key, DEFAULT_SECURITY_SETTINGS[key])
+    try:
+        return int(raw)
+    except ValueError:
+        return int(DEFAULT_SECURITY_SETTINGS[key])
+
+
+def get_bool_setting(key: str) -> bool:
+    return get_security_settings().get(key, DEFAULT_SECURITY_SETTINGS[key]) == "1"
+
+
+def validate_password_policy(password: str) -> None:
+    settings = get_security_settings()
+    min_len = int(settings.get("password_min_length", "8"))
+    req_upper = settings.get("password_require_upper", "1") == "1"
+    req_digit = settings.get("password_require_digit", "1") == "1"
+
+    if len(password) < min_len:
+        raise HTTPException(status_code=400, detail=f"Пароль должен быть не короче {min_len} символов")
+    if req_upper and not any(ch.isupper() for ch in password):
+        raise HTTPException(status_code=400, detail="Пароль должен содержать заглавную букву")
+    if req_digit and not any(ch.isdigit() for ch in password):
+        raise HTTPException(status_code=400, detail="Пароль должен содержать цифру")
+
+
+def update_security_settings(payload: dict[str, Any]) -> dict[str, str]:
+    allowed = set(DEFAULT_SECURITY_SETTINGS.keys())
+    with db_conn() as conn:
+        for key, value in payload.items():
+            if key not in allowed or value is None:
+                continue
+            conn.execute(
+                """
+                INSERT INTO security_settings (key, value, updated_at)
+                VALUES (?, ?, datetime('now'))
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                (key, str(value)),
+            )
+    return get_security_settings()
