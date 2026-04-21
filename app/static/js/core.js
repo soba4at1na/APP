@@ -1,7 +1,19 @@
 const TOKEN_KEY = 'cw_session_token';
+const LAST_VIEW_KEY = 'cw_last_view';
+const LAST_USERNAME_KEY = 'cw_last_username';
 
 const E = {
   loginScreen: document.getElementById('login-screen'),
+  forceScreen: document.getElementById('force-screen'),
+  forceMsg: document.getElementById('force-msg'),
+  forceLogoutBtn: document.getElementById('force-logout-btn'),
+  reauthOverlay: document.getElementById('reauth-overlay'),
+  reauthReason: document.getElementById('reauth-reason'),
+  reauthUsername: document.getElementById('reauth-username'),
+  reauthForm: document.getElementById('reauth-form'),
+  reauthPassword: document.getElementById('reauth-password'),
+  reauthMsg: document.getElementById('reauth-msg'),
+  reauthLogoutBtn: document.getElementById('reauth-logout-btn'),
   app: document.getElementById('app'),
   loginForm: document.getElementById('login-form'),
   loginMsg: document.getElementById('login-msg'),
@@ -19,12 +31,15 @@ const E = {
   postList: document.getElementById('post-list'),
   profileForm: document.getElementById('profile-form'),
   profileFullname: document.getElementById('profile-fullname'),
+  profileBio: document.getElementById('profile-bio'),
   profileRoleInfo: document.getElementById('profile-role-info'),
   profileWorkInfo: document.getElementById('profile-work-info'),
-  profileBioView: document.getElementById('profile-bio-view'),
   profileHr: document.getElementById('profile-hr'),
   profileOrgLink: document.getElementById('profile-org-link'),
   profileSaveBtn: document.getElementById('profile-save-btn'),
+  forcePasswordForm: document.getElementById('force-password-form'),
+  forcePasswordNew: document.getElementById('force-password-new'),
+  forcePasswordConfirm: document.getElementById('force-password-confirm'),
   profilePostsBlock: document.getElementById('profile-posts-block'),
   profilePostForm: document.getElementById('profile-post-form'),
   profilePostTitle: document.getElementById('profile-post-title'),
@@ -78,20 +93,14 @@ const E = {
   docList: document.getElementById('doc-list'),
   userForm: document.getElementById('user-form'),
   userHireDate: document.getElementById('user-hire-date'),
-  userPosition: document.getElementById('user-position'),
-  userDepartment: document.getElementById('user-department'),
   userOrgUnit: document.getElementById('user-org-unit'),
-  usersFilterDepartment: document.getElementById('users-filter-department'),
-  usersFilterPosition: document.getElementById('users-filter-position'),
+  usersFilterOrgUnit: document.getElementById('users-filter-org-unit'),
   usersFilterRole: document.getElementById('users-filter-role'),
   usersFilterActive: document.getElementById('users-filter-active'),
   usersList: document.getElementById('users-list'),
   optionsOpen: document.getElementById('options-open'),
   optionsModal: document.getElementById('options-modal'),
   optionsClose: document.getElementById('options-close'),
-  newPositionName: document.getElementById('new-position-name'),
-  addPositionBtn: document.getElementById('add-position-btn'),
-  positionsList: document.getElementById('positions-list'),
   newDepartmentName: document.getElementById('new-department-name'),
   addDepartmentBtn: document.getElementById('add-department-btn'),
   departmentsList: document.getElementById('departments-list'),
@@ -110,6 +119,7 @@ const E = {
   secDlpWarn: document.getElementById('sec-dlp-warn'),
   secDlpBlock: document.getElementById('sec-dlp-block'),
   secRequireUpper: document.getElementById('sec-require-upper'),
+  secForcePassAll: document.getElementById('sec-force-pass-all'),
   secRequireDigit: document.getElementById('sec-require-digit'),
   secSingleSession: document.getElementById('sec-single-session'),
   secMonitorEnforce: document.getElementById('sec-monitor-enforce'),
@@ -133,6 +143,26 @@ const E = {
   securityThreatFeedsList: document.getElementById('security-threat-feeds-list'),
   securityIntegrityList: document.getElementById('security-integrity-list'),
   securityAuditReport: document.getElementById('security-audit-report'),
+  securityMonitorSummaryTab: document.getElementById('security-monitor-summary-tab'),
+  securityAttemptsListTab: document.getElementById('security-attempts-list-tab'),
+  securityIncidentsListTab: document.getElementById('security-incidents-list-tab'),
+  secFeedsUpdateTab: document.getElementById('sec-feeds-update-tab'),
+  secFeedsPreviewCveTab: document.getElementById('sec-feeds-preview-cve-tab'),
+  secFeedsPreviewMitreTab: document.getElementById('sec-feeds-preview-mitre-tab'),
+  secFeedsPreviewBduTab: document.getElementById('sec-feeds-preview-bdu-tab'),
+  secBduJsonTab: document.getElementById('sec-bdu-json-tab'),
+  secBduImportTab: document.getElementById('sec-bdu-import-tab'),
+  securityThreatFeedsListTab: document.getElementById('security-threat-feeds-list-tab'),
+  secIntegrityCheckTab: document.getElementById('sec-integrity-check-tab'),
+  secIntegrityRebuildTab: document.getElementById('sec-integrity-rebuild-tab'),
+  securityIntegrityListTab: document.getElementById('security-integrity-list-tab'),
+  secAuditGenerateTab: document.getElementById('sec-audit-generate-tab'),
+  secAuditDownloadTab: document.getElementById('sec-audit-download-tab'),
+  securityAuditReportTab: document.getElementById('security-audit-report-tab'),
+  securityAttemptsModal: document.getElementById('security-attempts-modal'),
+  securityAttemptsClose: document.getElementById('security-attempts-close'),
+  securityAttemptsUser: document.getElementById('security-attempts-user'),
+  securityAttemptsResetUser: document.getElementById('security-attempts-reset-user'),
   friendsRefresh: document.getElementById('friends-refresh'),
   friendsSearch: document.getElementById('friends-search'),
   friendsIncomingList: document.getElementById('friends-incoming-list'),
@@ -142,6 +172,10 @@ const E = {
   notificationsRefresh: document.getElementById('notifications-refresh'),
   notificationsList: document.getElementById('notifications-list'),
   notificationsMarkRead: document.getElementById('notifications-mark-read'),
+  notificationsViewFilter: document.getElementById('notifications-view-filter'),
+  notificationsViewRefresh: document.getElementById('notifications-view-refresh'),
+  notificationsViewList: document.getElementById('notifications-view-list'),
+  notificationsViewMarkRead: document.getElementById('notifications-view-mark-read'),
   stats: document.getElementById('stats'),
   miniName: document.getElementById('mini-name'),
   miniRole: document.getElementById('mini-role'),
@@ -154,21 +188,20 @@ const state = {
   search: '',
   docsSearch: '',
   friendsSearch: '',
+  notificationsViewFilter: 'all',
   users: [],
   taskFilterUser: '',
   taskFilterStatus: '',
   taskFilterPriority: '',
   taskRequestFilterStatus: '',
   showArchivedTasks: false,
-  positions: [],
   departments: [],
   orgUnits: [],
   editingPostId: null,
   editingProfilePostId: null,
   auditItems: [],
   userFilters: {
-    department: '',
-    position: '',
+    orgUnit: '',
     role: '',
     active: '',
   },
@@ -176,16 +209,26 @@ const state = {
     tasks: 0,
     friends: 0,
     'task-requests': 0,
+    notifications: 0,
   },
   currentOrgUnitId: null,
   orgHeadUnitId: null,
   orgHeadCurrentHeadId: null,
   securitySessionsExpanded: false,
+  securityMenuOpen: true,
   profileFullNameInitial: '',
+  profileBioInitial: '',
   securityInitial: null,
+  securityAuditLatest: null,
   notifications: [],
   notificationsUnread: 0,
   taskHistoryCache: {},
+  liveUpdatesTimer: null,
+  liveUpdatesBusy: false,
+  inactivityTimer: null,
+  inactivityBound: false,
+  lastUserActivityTs: 0,
+  reauthRequired: false,
 };
 
 const ROLE_LABELS = {
@@ -244,6 +287,7 @@ const DEPARTMENT_LABELS = {
   IT: 'ИТ',
   ИБ: 'Информационная безопасность',
 };
+const ORENBURG_TZ = 'Asia/Yekaterinburg';
 
 function getToken() {
   return sessionStorage.getItem(TOKEN_KEY) || '';
@@ -255,6 +299,25 @@ function setToken(token) {
 
 function clearToken() {
   sessionStorage.removeItem(TOKEN_KEY);
+}
+
+function getLastView() {
+  return localStorage.getItem(LAST_VIEW_KEY) || '';
+}
+
+function setLastView(view) {
+  if (!view) return;
+  localStorage.setItem(LAST_VIEW_KEY, view);
+}
+
+function getSavedUsername() {
+  return localStorage.getItem(LAST_USERNAME_KEY) || '';
+}
+
+function setSavedUsername(username) {
+  const value = String(username || '').trim();
+  if (!value) return;
+  localStorage.setItem(LAST_USERNAME_KEY, value);
 }
 
 async function api(url, options = {}) {
@@ -270,6 +333,7 @@ async function api(url, options = {}) {
     headers,
   });
   if (!res.ok) {
+    const endpoint = String(url || '');
     const data = await res.json().catch(() => ({}));
     let message = data?.detail || 'Ошибка';
     if (typeof message === 'object') {
@@ -277,6 +341,32 @@ async function api(url, options = {}) {
         message = message.map((x) => x?.msg || JSON.stringify(x)).join('; ');
       } else {
         message = JSON.stringify(message);
+      }
+    }
+    if (res.status === 403 && String(message).includes('Требуется обязательная смена пароля')) {
+      try {
+        state.user = { ...(state.user || {}), force_password_change: true };
+        if (typeof showForcePasswordScreen === 'function') {
+          showForcePasswordScreen('Требуется обязательная смена пароля');
+        }
+      } catch {
+        // Ignore UI redirection issues; keep original API error.
+      }
+    }
+    if (
+      res.status === 401
+      && !endpoint.includes('/api/auth/login')
+      && !endpoint.includes('/api/auth/logout')
+      && state.user
+      && !state.user.force_password_change
+    ) {
+      try {
+        state.reauthRequired = true;
+        if (typeof showReauthOverlay === 'function') {
+          showReauthOverlay('Срок действия сессии истек. Введите пароль, чтобы продолжить без потери прогресса.');
+        }
+      } catch {
+        // Fallback to regular error handling.
       }
     }
     throw new Error(String(message));
@@ -300,6 +390,33 @@ function esc(v) {
     .replaceAll("'", '&#39;');
 }
 
+function formatDateTime(value) {
+  if (!value) return '';
+  const dt = new Date(value);
+  if (!Number.isFinite(dt.getTime())) return String(value);
+  return new Intl.DateTimeFormat('ru-RU', {
+    timeZone: ORENBURG_TZ,
+    year: '2-digit',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(dt);
+}
+
+function formatDateOnly(value) {
+  if (!value) return '';
+  const dt = new Date(value);
+  if (!Number.isFinite(dt.getTime())) return String(value).slice(0, 10);
+  return new Intl.DateTimeFormat('ru-RU', {
+    timeZone: ORENBURG_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(dt);
+}
+
 function roleLabel(value) {
   return ROLE_LABELS[value] || value;
 }
@@ -318,11 +435,6 @@ function taskRequestStatusLabel(value) {
 
 function taskEventLabel(value) {
   return TASK_EVENT_LABELS[value] || value;
-}
-
-function positionLabel(value) {
-  const key = String(value || '').trim();
-  return POSITION_LABELS[key] || key;
 }
 
 function departmentLabel(value) {
@@ -376,7 +488,10 @@ function bindOrgLinks(root) {
 function syncProfileSaveVisibility() {
   if (!E.profileSaveBtn) return;
   const current = (E.profileFullname?.value || '').trim();
-  const changed = Boolean(current) && current !== state.profileFullNameInitial;
+  const currentBio = (E.profileBio?.value || '').trim();
+  const changedName = Boolean(current) && current !== state.profileFullNameInitial;
+  const changedBio = currentBio !== state.profileBioInitial;
+  const changed = changedName || changedBio;
   E.profileSaveBtn.classList.toggle('hidden', !changed);
 }
 
@@ -391,6 +506,7 @@ function getSecurityFormValues() {
     dlp_warn_score: Number(E.secDlpWarn.value),
     dlp_block_score: Number(E.secDlpBlock.value),
     password_require_upper: Boolean(E.secRequireUpper.checked),
+    force_password_change_all: Boolean(E.secForcePassAll?.checked),
     password_require_digit: Boolean(E.secRequireDigit.checked),
     single_session_per_user: Boolean(E.secSingleSession.checked),
     monitor_enforce_mode: Boolean(E.secMonitorEnforce.checked),
@@ -419,6 +535,7 @@ function fileToBase64(file) {
 
 function closeTransientOverlays() {
   E.optionsModal?.classList.add('hidden');
+  E.securityAttemptsModal?.classList.add('hidden');
 }
 
 function isValidDueDateLocal(value) {
@@ -431,7 +548,14 @@ function isValidDueDateLocal(value) {
   return Number.isFinite(dt.getTime());
 }
 
+function isSecurityView(viewId) {
+  return ['security', 'security-monitor', 'threat-feeds', 'integrity', 'security-audit'].includes(viewId);
+}
+
 function navItems() {
+  if (state.user?.force_password_change) {
+    return [{ id: 'profile', label: 'Профиль' }];
+  }
   const base = [
     { id: 'wall', label: 'Стена' },
     { id: 'profile', label: 'Профиль' },
@@ -440,11 +564,22 @@ function navItems() {
     ...(state.user.is_org_head || state.user.role === 'admin' ? [{ id: 'task-requests', label: 'Запросы задач' }] : []),
     { id: 'docs', label: 'Документы' },
     { id: 'friends', label: 'Друзья' },
+    { id: 'notifications', label: 'Уведомления' },
   ];
   if (state.user.role === 'admin') {
     base.push({ id: 'users', label: 'Пользователи' });
-    base.push({ id: 'audit', label: 'Аудит' });
-    base.push({ id: 'security', label: 'Безопасность' });
+    base.push({ id: 'audit', label: 'Журнал' });
+    base.push({
+      id: 'security',
+      label: 'Безопасность',
+      children: [
+        { id: 'security', label: 'Политики и сессии' },
+        { id: 'security-monitor', label: 'Монитор ИБ' },
+        { id: 'threat-feeds', label: 'Базы угроз' },
+        { id: 'integrity', label: 'Контроль целостности' },
+        { id: 'security-audit', label: 'Аудит ИБ' },
+      ],
+    });
   }
   return base;
 }
@@ -453,6 +588,44 @@ function renderNav() {
   E.nav.innerHTML = '';
   navItems().forEach((item) => {
     const btn = document.createElement('button');
+    btn.className = 'nav-item';
+
+    if (item.children?.length) {
+      const expanded = state.securityMenuOpen;
+      btn.classList.add('nav-parent');
+      btn.classList.toggle('active', isSecurityView(state.view));
+      btn.innerHTML = `<span>${esc(item.label)}</span><span>${expanded ? '▾' : '▸'}</span>`;
+      btn.onclick = async () => {
+        const willOpen = !state.securityMenuOpen;
+        state.securityMenuOpen = willOpen;
+        if (willOpen && !isSecurityView(state.view)) {
+          await setView('security');
+          return;
+        }
+        if (!willOpen && isSecurityView(state.view) && state.view !== 'security') {
+          await setView('security');
+          return;
+        }
+        renderNav();
+      };
+      E.nav.appendChild(btn);
+
+      if (expanded) {
+        const sub = document.createElement('div');
+        sub.className = 'nav-submenu';
+        item.children.forEach((child) => {
+          const childBtn = document.createElement('button');
+          childBtn.className = 'nav-item nav-subitem';
+          childBtn.classList.toggle('active', state.view === child.id);
+          childBtn.innerHTML = `<span>${esc(child.label)}</span>`;
+          childBtn.onclick = () => setView(child.id);
+          sub.appendChild(childBtn);
+        });
+        E.nav.appendChild(sub);
+      }
+      return;
+    }
+
     const count = Number(state.badges[item.id] || 0);
     btn.innerHTML = count > 0
       ? `<span>${esc(item.label)}</span><span class="nav-badge">${count}</span>`
@@ -464,24 +637,6 @@ function renderNav() {
 }
 
 function renderOptionsModal() {
-  E.positionsList.innerHTML = '';
-  state.positions.forEach((name) => {
-    const row = document.createElement('div');
-    row.className = 'user';
-    row.innerHTML = `<div class="row"><strong>${esc(name)}</strong><button data-del class="ghost">Удалить</button></div>`;
-    row.querySelector('[data-del]').onclick = async () => {
-      try {
-        await api('/api/meta/positions', { method: 'DELETE', body: JSON.stringify({ name }) });
-        await loadMetaOptions();
-        renderOptionsModal();
-        toast('Должность удалена');
-      } catch (e) {
-        toast(e.message, true);
-      }
-    };
-    E.positionsList.appendChild(row);
-  });
-
   E.departmentsList.innerHTML = '';
   state.departments.forEach((name) => {
     const row = document.createElement('div');
@@ -503,7 +658,9 @@ function renderOptionsModal() {
 
 async function setView(view) {
   closeTransientOverlays();
+  if (!isSecurityView(view)) state.securityMenuOpen = false;
   state.view = view;
+  if (!state.user?.force_password_change) setLastView(view);
   document.querySelectorAll('.view').forEach((x) => x.classList.add('hidden'));
   const target = document.getElementById(`view-${view}`);
   if (target) target.classList.remove('hidden');
@@ -517,10 +674,17 @@ async function setView(view) {
   if (view === 'task-requests') await loadTaskRequests();
   if (view === 'docs') await loadDocs();
   if (view === 'friends') await loadFriends();
+  if (view === 'notifications') await loadNotificationsPage();
   if (view === 'users') await loadUsers();
   if (view === 'audit') await loadAudit();
   if (view === 'security') await loadSecurity();
-  await refreshNavBadges();
-  await loadNotifications();
+  if (view === 'security-monitor') await loadSecurityMonitorTab();
+  if (view === 'threat-feeds') await loadThreatFeedsTab();
+  if (view === 'integrity') await loadIntegrityTab();
+  if (view === 'security-audit') await loadSecurityAuditTab();
+  if (!state.user?.force_password_change) {
+    await refreshNavBadges();
+    await loadNotifications();
+  }
 }
 

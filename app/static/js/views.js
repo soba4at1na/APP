@@ -61,20 +61,18 @@ async function openPublicProfile(userId) {
   const canSend = status === 'none';
   const canRemove = status === 'friend';
   const hireText = p.hire_date
-    ? `Принят в компанию: ${new Date(`${p.hire_date}T00:00:00`).toLocaleDateString()}`
+    ? `Принят в компанию: ${formatDateOnly(`${p.hire_date}T00:00:00`)}`
     : 'Дата приема не указана';
-  const hirePosText = p.hire_position ? `Стартовая должность: ${esc(positionLabel(p.hire_position))}` : 'Стартовая должность не указана';
   const orgText = p.org_unit_id
     ? `Подразделение: ${orgUnitLinkHtml(p.org_unit_id, p.org_unit_name || 'Подразделение')}`
     : 'Подразделение не указано';
   E.publicProfileCard.innerHTML = `
     <div class="user">
       <strong>${userLinkHtml(p.id, p.full_name, p.username)}</strong>
-      <div>${esc(positionLabel(p.position || ''))}${p.department ? ` • ${esc(departmentLabel(p.department))}` : ''}</div>
+      <div>${roleLabel(p.role || 'employee')}${p.department ? ` • ${esc(departmentLabel(p.department))}` : ''}</div>
       <div>${esc(p.bio || 'О себе ничего не указано')}</div>
       <small>${orgText}</small>
       <small>${hireText}</small>
-      <small>${hirePosText}</small>
       <small>${statusText[status] || ''}</small>
       <div class="row">
         ${canSend ? '<button data-friend-send>Отправить заявку в друзья</button>' : ''}
@@ -176,7 +174,7 @@ async function loadOrgUnitDetails(unitId) {
     ? chain.map((x) => orgUnitLinkHtml(x.id, x.name)).join(' / ')
     : esc(unit.name || '');
   const headHtml = unit.head_user_id
-    ? `${userLinkHtml(unit.head_user_id, unit.head_name || 'Не указан', unit.head_username || '')}${unit.head_position ? ` • ${esc(positionLabel(unit.head_position))}` : ''}`
+    ? `${userLinkHtml(unit.head_user_id, unit.head_name || 'Не указан', unit.head_username || '')}`
     : 'Руководитель не назначен';
 
   const childrenHtml = children.length
@@ -193,8 +191,8 @@ async function loadOrgUnitDetails(unitId) {
     ? members.map((m) => `
       <div class="user">
         <strong>${userLinkHtml(m.id, m.full_name, m.username)}</strong>
-        <div>${esc(positionLabel(m.position || ''))}${m.department ? ` • ${esc(departmentLabel(m.department))}` : ''}</div>
-        <small>${m.is_head ? 'Начальник подразделения' : roleLabel(m.role || 'employee')}</small>
+        <div>${m.is_head ? 'Начальник подразделения' : roleLabel(m.role || 'employee')}${m.department ? ` • ${esc(departmentLabel(m.department))}` : ''}</div>
+        <small>${m.is_head ? 'Руководитель подразделения' : 'Участник подразделения'}</small>
       </div>
     `).join('')
     : '<div class="hint">В подразделении пока нет активных сотрудников.</div>';
@@ -336,7 +334,7 @@ function postNode(post, onChanged = loadWall) {
   el.innerHTML = `
     <div class="meta">
       ${userLinkHtml(post.author_id, post.author_name, post.author_username)}
-      • ${new Date(post.created_at).toLocaleString()} ${state.user.role === 'admin' ? `• ${post.is_published ? 'опубликовано' : 'черновик'}` : ''}
+      • ${formatDateTime(post.created_at)} ${state.user.role === 'admin' ? `• ${post.is_published ? 'опубликовано' : 'черновик'}` : ''}
     </div>
     ${post.title ? `<div class="post-title">${esc(post.title)}</div>` : ''}
     <div class="text">${esc(post.text)}</div>
@@ -382,7 +380,7 @@ function postNode(post, onChanged = loadWall) {
       ce.innerHTML = `
         ${userLinkHtml(c.author_id, c.author_name)}:
         ${esc(c.text)}
-        <small>${new Date(c.created_at).toLocaleString()}</small>
+        <small>${formatDateTime(c.created_at)}</small>
         ${c.can_delete ? '<button data-cdel class="ghost">Удалить</button>' : ''}
       `;
       bindProfileLinks(ce);
@@ -505,12 +503,12 @@ async function loadProfile() {
   if (!state.orgUnits.length) await loadMetaOptions();
   E.profileFullname.value = data.profile.full_name || '';
   state.profileFullNameInitial = (data.profile.full_name || '').trim();
+  E.profileBio.value = data.profile.bio || '';
+  state.profileBioInitial = (data.profile.bio || '').trim();
   E.profileRoleInfo.textContent = `Роль: ${roleLabel(data.profile.role)}`;
-  E.profileWorkInfo.textContent = `Должность: ${positionLabel(data.profile.position || 'не указана')} • Отдел: ${departmentLabel(data.profile.department || 'не указан')}`;
-  E.profileBioView.textContent = `О себе: ${data.profile.bio || 'не указано'}`;
-  const hireDateText = data.profile.hire_date ? new Date(`${data.profile.hire_date}T00:00:00`).toLocaleDateString() : 'не указана';
-  const hirePosText = data.profile.hire_position ? positionLabel(data.profile.hire_position) : 'не указана';
-  E.profileHr.textContent = `Кадровая: принят(а) ${hireDateText}, стартовая должность: ${hirePosText}`;
+  E.profileWorkInfo.textContent = `Подразделение: ${departmentLabel(data.profile.department || 'не указано')}`;
+  const hireDateText = data.profile.hire_date ? formatDateOnly(`${data.profile.hire_date}T00:00:00`) : 'не указана';
+  E.profileHr.textContent = `Кадровая: принят(а) ${hireDateText}`;
   const orgId = Number(data.profile.org_unit_id || 0);
   const orgName = data.profile.org_unit_name
     || state.orgUnits.find((u) => Number(u.id) === orgId)?.name
@@ -542,13 +540,25 @@ async function loadStats() {
 function notificationNode(item) {
   const div = document.createElement('div');
   div.className = 'task';
-  const created = item.created_at ? new Date(item.created_at).toLocaleString() : '';
+  const created = item.created_at ? formatDateTime(item.created_at) : '';
+  const status = item.is_read ? 'прочитано' : 'новое';
   div.innerHTML = `
     <strong>${esc(item.title || 'Уведомление')}</strong>
     <div>${esc(item.message || '')}</div>
-    <small>${esc(created)}</small>
+    <small>${esc(created)} • ${esc(status)}</small>
   `;
   return div;
+}
+
+function renderNotificationsList(target, items, emptyText, limit = 0) {
+  if (!target) return;
+  target.innerHTML = '';
+  const list = limit > 0 ? items.slice(0, limit) : items;
+  if (!list.length) {
+    target.innerHTML = `<div class="hint">${esc(emptyText)}</div>`;
+    return;
+  }
+  list.forEach((it) => target.appendChild(notificationNode(it)));
 }
 
 async function loadNotifications() {
@@ -556,20 +566,32 @@ async function loadNotifications() {
   const data = await api('/api/notifications?unread_only=true');
   state.notifications = data.items || [];
   state.notificationsUnread = Number(data.unread || state.notifications.length || 0);
-
-  E.notificationsList.innerHTML = '';
-  if (!state.notifications.length) {
-    E.notificationsList.innerHTML = '<div class="hint">Непрочитанных уведомлений нет.</div>';
-  } else {
-    state.notifications.slice(0, 8).forEach((it) => E.notificationsList.appendChild(notificationNode(it)));
-  }
+  state.badges.notifications = state.notificationsUnread;
+  renderNav();
+  renderNotificationsList(E.notificationsList, state.notifications, 'Непрочитанных уведомлений нет.', 8);
   E.notificationsMarkRead.classList.toggle('hidden', state.notificationsUnread <= 0);
+}
+
+async function loadNotificationsPage() {
+  if (!state.user) return;
+  E.notificationsViewFilter.value = state.notificationsViewFilter;
+  const unreadOnly = state.notificationsViewFilter === 'unread';
+  const data = await api(`/api/notifications?unread_only=${unreadOnly ? 'true' : 'false'}`);
+  const items = data.items || [];
+  state.notificationsUnread = Number(data.unread || 0);
+  state.badges.notifications = state.notificationsUnread;
+  renderNav();
+  const emptyText = unreadOnly
+    ? 'Непрочитанных уведомлений нет.'
+    : 'История уведомлений пока пуста.';
+  renderNotificationsList(E.notificationsViewList, items, emptyText, 0);
+  E.notificationsViewMarkRead.classList.toggle('hidden', state.notificationsUnread <= 0);
 }
 
 function taskHistoryItemNode(item) {
   const node = document.createElement('div');
   node.className = 'task-history-item';
-  const created = item.created_at ? new Date(item.created_at).toLocaleString() : '';
+  const created = item.created_at ? formatDateTime(item.created_at) : '';
   const actor = item.changed_by
     ? userLinkHtml(item.changed_by, item.actor_name || `Пользователь #${item.changed_by}`, item.actor_username || '')
     : 'Система';
@@ -770,12 +792,12 @@ async function loadTasks() {
 function taskRequestNode(r) {
   const div = document.createElement('div');
   div.className = 'task';
-  const dueText = r.due_date ? new Date(r.due_date).toLocaleString() : 'не указан';
+  const dueText = r.due_date ? formatDateTime(r.due_date) : 'не указан';
   const decisionBlock = r.decision_comment
     ? `<div><small>Комментарий решения: ${esc(r.decision_comment)}</small></div>`
     : '';
   const reviewerLine = r.decider_name
-    ? `<div><small>Решение принял: ${userLinkHtml(r.decided_by, r.decider_name, r.decider_username)} ${r.decided_at ? `(${new Date(r.decided_at).toLocaleString()})` : ''}</small></div>`
+    ? `<div><small>Решение принял: ${userLinkHtml(r.decided_by, r.decider_name, r.decider_username)} ${r.decided_at ? `(${formatDateTime(r.decided_at)})` : ''}</small></div>`
     : '';
   const controls = r.can_review
     ? '<button data-approve>Подтвердить</button><button data-reject class="ghost">Отклонить</button>'
@@ -906,24 +928,20 @@ async function loadDocs() {
 
 function userNode(u) {
   const div = document.createElement('div');
-  const positionOptions = state.positions.map((p) => `<option value="${esc(p)}" ${u.position === p ? 'selected' : ''}>${esc(p)}</option>`).join('');
-  const departmentOptions = state.departments.map((d) => `<option value="${esc(d)}" ${u.department === d ? 'selected' : ''}>${esc(d)}</option>`).join('');
   const orgOptions = state.orgUnits.map((x) => `<option value="${Number(x.id)}" ${Number(u.org_unit_id) === Number(x.id) ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   const hireDateValue = (u.hire_date || '').slice(0, 10);
   div.className = 'user';
   div.innerHTML = `
     <strong>${userLinkHtml(u.id, u.full_name, u.username)}</strong>
-    <div>${esc(positionLabel(u.position || ''))} ${u.department ? `• ${esc(departmentLabel(u.department))}` : ''}</div>
+    <div>${roleLabel(u.role || 'employee')}</div>
     <small>Подразделение: ${u.org_unit_id ? orgUnitLinkHtml(u.org_unit_id, u.org_unit_name || 'Подразделение') : 'не указано'}</small>
-    <small>Кадровая: принят ${hireDateValue || 'не указано'}${u.hire_position ? ` на должность ${esc(positionLabel(u.hire_position))}` : ''}</small>
+    <small>Кадровая: принят ${hireDateValue || 'не указано'}</small>
     <small>Роль: ${roleLabel(u.role)} | Статус: ${u.is_active ? 'активен' : 'заблокирован'}</small>
+    <small>Обязательная смена пароля: ${u.force_password_change ? 'включена' : 'выключена'}</small>
     <div class="row">
       <input data-hire-date type="date" min="1950-01-01" max="2099-12-31" value="${esc(hireDateValue)}" />
-      <small>Стартовая должность: ${esc(positionLabel(u.hire_position || 'не указано'))}</small>
     </div>
     <div class="row">
-      <select data-pos>${positionOptions}</select>
-      <select data-dep>${departmentOptions}</select>
       <select data-org>${orgOptions}</select>
       <select data-role>
         <option value="employee" ${u.role === 'employee' ? 'selected' : ''}>${roleLabel('employee')}</option>
@@ -934,21 +952,18 @@ function userNode(u) {
     <div class="row">
       <button data-active class="ghost">${u.is_active ? 'Выкл' : 'Вкл'}</button>
       <button data-pass class="ghost">Сброс пароля</button>
+      <button data-force-pass class="ghost">${u.force_password_change ? 'Отменить принудительную смену' : 'Принудительная смена пароля'}</button>
     </div>
   `;
   bindProfileLinks(div);
   bindOrgLinks(div);
 
   const hireDate = div.querySelector('[data-hire-date]');
-  const pos = div.querySelector('[data-pos]');
-  const dep = div.querySelector('[data-dep]');
   const org = div.querySelector('[data-org]');
   const role = div.querySelector('[data-role]');
   const save = div.querySelector('[data-save]');
   const initial = {
     hire_date: hireDateValue,
-    position: u.position || '',
-    department: u.department || '',
     org_unit_id: String(u.org_unit_id || ''),
     role: u.role,
   };
@@ -956,15 +971,13 @@ function userNode(u) {
   const syncSaveVisibility = () => {
     const changed = (
       hireDate.value !== initial.hire_date
-      || pos.value !== initial.position
-      || dep.value !== initial.department
       || org.value !== initial.org_unit_id
       || role.value !== initial.role
     );
     save.classList.toggle('hidden', !changed);
   };
 
-  [hireDate, pos, dep, org, role].forEach((el) => el.addEventListener('change', syncSaveVisibility));
+  [hireDate, org, role].forEach((el) => el.addEventListener('change', syncSaveVisibility));
   syncSaveVisibility();
 
   save.onclick = async () => {
@@ -977,8 +990,6 @@ function userNode(u) {
       body: JSON.stringify({
         role: role.value,
         hire_date: hireDate.value || null,
-        position: pos.value,
-        department: dep.value,
         org_unit_id: Number(org.value),
       }),
     });
@@ -998,23 +1009,25 @@ function userNode(u) {
     await api(`/api/users/${u.id}`, { method: 'PATCH', body: JSON.stringify({ password }) });
     toast('Пароль изменен');
   };
+  div.querySelector('[data-force-pass]').onclick = async () => {
+    await api(`/api/users/${u.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ force_password_change: !u.force_password_change }),
+    });
+    toast(!u.force_password_change ? 'Принудительная смена пароля включена' : 'Принудительная смена пароля отключена');
+    await loadUsers();
+  };
 
   return div;
 }
 
 async function loadUsers() {
   const data = await api('/api/users');
-  if (!state.positions.length || !state.departments.length || !state.orgUnits.length) await loadMetaOptions();
-  state.users = (data.items || []).map((u) => ({
-    ...u,
-    position: positionLabel(u.position),
-    department: departmentLabel(u.department),
-    hire_position: positionLabel(u.hire_position),
-  }));
+  if (!state.orgUnits.length) await loadMetaOptions();
+  state.users = (data.items || []).map((u) => ({ ...u }));
   E.usersList.innerHTML = '';
   const filteredUsers = state.users.filter((u) => {
-    if (state.userFilters.department && u.department !== state.userFilters.department) return false;
-    if (state.userFilters.position && u.position !== state.userFilters.position) return false;
+    if (state.userFilters.orgUnit && String(u.org_unit_id || '') !== String(state.userFilters.orgUnit)) return false;
     if (state.userFilters.role && u.role !== state.userFilters.role) return false;
     if (state.userFilters.active === '1' && !u.is_active) return false;
     if (state.userFilters.active === '0' && u.is_active) return false;
@@ -1029,10 +1042,8 @@ async function loadUsers() {
     filteredUsers.forEach((u) => E.usersList.appendChild(userNode(u)));
   }
 
-  E.usersFilterDepartment.innerHTML = '<option value="">Все отделы</option>' + state.departments.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
-  E.usersFilterPosition.innerHTML = '<option value="">Все должности</option>' + state.positions.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
-  E.usersFilterDepartment.value = state.userFilters.department;
-  E.usersFilterPosition.value = state.userFilters.position;
+  E.usersFilterOrgUnit.innerHTML = '<option value="">Все подразделения</option>' + state.orgUnits.map((u) => `<option value="${Number(u.id)}">${esc(u.name)}</option>`).join('');
+  E.usersFilterOrgUnit.value = state.userFilters.orgUnit;
   E.usersFilterRole.value = state.userFilters.role;
   E.usersFilterActive.value = state.userFilters.active;
 
@@ -1089,7 +1100,7 @@ function renderAuditList() {
     const details = (() => { try { return r.details ? JSON.parse(r.details) : {}; } catch { return {}; } })();
     const actor = r.full_name || 'Пользователь';
     const actorHtml = r.user_id ? userLinkHtml(r.user_id, actor) : esc(actor);
-    const ts = new Date(r.created_at).toLocaleString();
+    const ts = formatDateTime(r.created_at);
     const map = {
       LOGIN_SUCCESS: 'вошел в систему',
       LOGIN_FAILED: 'выполнил неудачную попытку входа',
@@ -1149,19 +1160,17 @@ function renderAuditList() {
 
 async function loadMetaOptions() {
   const data = await api('/api/meta/options');
-  state.positions = Array.from(new Set((data.positions || []).map((p) => positionLabel(p)).filter(Boolean)));
   state.departments = Array.from(new Set((data.departments || []).map((d) => departmentLabel(d)).filter(Boolean)));
   state.orgUnits = Array.isArray(data.org_units) ? data.org_units : [];
-  E.userPosition.innerHTML = state.positions.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
-  E.userDepartment.innerHTML = state.departments.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
   E.userOrgUnit.innerHTML = state.orgUnits.map((u) => `<option value="${Number(u.id)}">${esc(u.name)}</option>`).join('');
   if (!E.userHireDate.value) E.userHireDate.value = new Date().toISOString().slice(0, 10);
 }
 
-function renderSecurityMonitorSummary(summary) {
-  E.securityMonitorSummary.innerHTML = '';
+function renderSecurityMonitorSummary(summary, target = E.securityMonitorSummary) {
+  if (!target) return;
+  target.innerHTML = '';
   if (!summary) {
-    E.securityMonitorSummary.innerHTML = '<div class="hint">Сводка монитора недоступна.</div>';
+    target.innerHTML = '<div class="hint">Сводка монитора недоступна.</div>';
     return;
   }
   const card = document.createElement('div');
@@ -1171,21 +1180,22 @@ function renderSecurityMonitorSummary(summary) {
     <div><small>allow: ${Number(summary.allow || 0)} | warn: ${Number(summary.warn || 0)} | deny: ${Number(summary.deny || 0)}</small></div>
     <div><small>Инциденты за 24ч: ${Number(summary.incidents_24h || 0)}</small></div>
   `;
-  E.securityMonitorSummary.appendChild(card);
+  target.appendChild(card);
   const topReasons = summary.top_reasons || [];
   if (!topReasons.length) return;
   topReasons.forEach((item) => {
     const div = document.createElement('div');
     div.className = 'task';
     div.innerHTML = `<small>${esc(item.reason || 'unknown')}: ${Number(item.count || 0)}</small>`;
-    E.securityMonitorSummary.appendChild(div);
+    target.appendChild(div);
   });
 }
 
-function renderThreatFeeds(items) {
-  E.securityThreatFeedsList.innerHTML = '';
+function renderThreatFeeds(items, target = E.securityThreatFeedsList) {
+  if (!target) return;
+  target.innerHTML = '';
   if (!items || !items.length) {
-    E.securityThreatFeedsList.innerHTML = '<div class="hint">Базы угроз пока не инициализированы.</div>';
+    target.innerHTML = '<div class="hint">Базы угроз пока не инициализированы.</div>';
     return;
   }
   items.forEach((it) => {
@@ -1196,17 +1206,18 @@ function renderThreatFeeds(items) {
     div.innerHTML = `
       <strong>${esc(it.title || it.source)}</strong>
       <div><small>Записей: ${Number(it.records_count || 0)} | SHA256: ${esc(shaShort)}</small></div>
-      <div><small>Последнее успешное обновление: ${it.last_success_at ? esc(new Date(it.last_success_at).toLocaleString()) : 'нет данных'}</small></div>
+      <div><small>Последнее успешное обновление: ${it.last_success_at ? esc(formatDateTime(it.last_success_at)) : 'нет данных'}</small></div>
       ${it.last_error ? `<div><small>Ошибка: ${esc(it.last_error)}</small></div>` : ''}
     `;
-    E.securityThreatFeedsList.appendChild(div);
+    target.appendChild(div);
   });
 }
 
-function renderIntegrityStatus(data) {
-  E.securityIntegrityList.innerHTML = '';
+function renderIntegrityStatus(data, target = E.securityIntegrityList) {
+  if (!target) return;
+  target.innerHTML = '';
   if (!data || !data.summary) {
-    E.securityIntegrityList.innerHTML = '<div class="hint">Данные контроля целостности недоступны.</div>';
+    target.innerHTML = '<div class="hint">Данные контроля целостности недоступны.</div>';
     return;
   }
   const s = data.summary;
@@ -1216,47 +1227,89 @@ function renderIntegrityStatus(data) {
     <div><small>Всего файлов: ${Number(data.total || 0)}</small></div>
     <div><small>ok: ${Number(s.ok || 0)} | changed: ${Number(s.changed || 0)} | missing: ${Number(s.missing || 0)} | error: ${Number(s.error || 0)}</small></div>
   `;
-  E.securityIntegrityList.appendChild(top);
+  target.appendChild(top);
   (data.items || []).slice(0, 12).forEach((item) => {
     const div = document.createElement('div');
     div.className = 'task';
+    const expectedHash = String(item.expected_sha256 || '');
+    const actualHash = String(item.last_hash || '');
     div.innerHTML = `
       <strong>${esc(item.path || '')}</strong>
       <div><small>Статус: ${esc(item.last_status || 'unknown')}</small></div>
-      <div><small>Проверка: ${item.last_checked_at ? esc(new Date(item.last_checked_at).toLocaleString()) : 'нет данных'}</small></div>
+      <div><small>Проверка: ${item.last_checked_at ? esc(formatDateTime(item.last_checked_at)) : 'нет данных'}</small></div>
+      <div><small>Эталонный hash: ${esc(expectedHash || '-')}</small></div>
+      <div><small>Текущий hash: ${esc(actualHash || '-')}</small></div>
     `;
-    E.securityIntegrityList.appendChild(div);
+    target.appendChild(div);
   });
 }
 
-function renderSecurityAuditReport(item) {
-  E.securityAuditReport.innerHTML = '';
+function renderIntegrityHistory(items, target) {
+  if (!target) return;
+  target.innerHTML = '';
+  if (!items || !items.length) {
+    target.innerHTML = '<div class="hint">История проверок пока пуста.</div>';
+    return;
+  }
+  items.slice(0, 100).forEach((item) => {
+    const div = document.createElement('div');
+    div.className = 'task';
+    const detailsText = String(item.details || '').trim();
+    div.innerHTML = `
+      <strong>${esc(item.path || '')}</strong>
+      <div><small>Статус: ${esc(item.status || 'unknown')} | Время: ${esc(formatDateTime(item.created_at))}</small></div>
+      <div><small>Ожидаемый hash: ${esc(item.expected_sha256 || '-')}</small></div>
+      <div><small>Фактический hash: ${esc(item.actual_sha256 || '-')}</small></div>
+      ${detailsText ? `<div><small>Детали: ${esc(detailsText)}</small></div>` : ''}
+    `;
+    target.appendChild(div);
+  });
+}
+
+function renderSecurityAuditReport(item, target = E.securityAuditReport) {
+  if (!target) return;
+  target.innerHTML = '';
   if (!item) {
-    E.securityAuditReport.innerHTML = '<div class="hint">Отчет ИБ еще не сформирован.</div>';
+    target.innerHTML = '<div class="hint">Отчет ИБ еще не сформирован.</div>';
     return;
   }
   const report = item.report || {};
   const recs = report.recommendations || [];
+  const cveItems = (report.cve_snapshot && Array.isArray(report.cve_snapshot.items)) ? report.cve_snapshot.items : [];
   const head = document.createElement('div');
   head.className = 'task';
   head.innerHTML = `
     <strong>${esc(item.summary || 'Отчет безопасности')}</strong>
-    <div><small>Сформирован: ${item.created_at ? esc(new Date(item.created_at).toLocaleString()) : '-'}</small></div>
+    <div><small>Сформирован: ${item.created_at ? esc(formatDateTime(item.created_at)) : '-'}</small></div>
     <div><small>Тип: ${esc(item.report_type || '')}</small></div>
   `;
-  E.securityAuditReport.appendChild(head);
+  target.appendChild(head);
+  if (cveItems.length) {
+    const cveBlock = document.createElement('div');
+    cveBlock.className = 'task';
+    const lines = cveItems
+      .slice(0, 8)
+      .map((x) => {
+        const cve = String(x.cve || '').trim() || 'CVE-unknown';
+        const product = [x.vendor, x.product].filter(Boolean).join(' / ');
+        const due = x.due_date ? `, due: ${x.due_date}` : '';
+        return `${cve}${product ? ` (${product})` : ''}${due}`;
+      });
+    cveBlock.innerHTML = `<strong>Связка с CVE</strong><div><small>${esc(lines.join(' | '))}</small></div>`;
+    target.appendChild(cveBlock);
+  }
   if (!recs.length) {
     const empty = document.createElement('div');
     empty.className = 'hint';
     empty.textContent = 'Рекомендации отсутствуют.';
-    E.securityAuditReport.appendChild(empty);
+    target.appendChild(empty);
     return;
   }
   recs.slice(0, 8).forEach((text, idx) => {
     const div = document.createElement('div');
     div.className = 'task';
     div.innerHTML = `<small>${idx + 1}. ${esc(String(text || ''))}</small>`;
-    E.securityAuditReport.appendChild(div);
+    target.appendChild(div);
   });
 }
 
@@ -1271,7 +1324,34 @@ async function previewThreatFeed(source) {
     .slice(0, 3)
     .map((x) => JSON.stringify(x))
     .join(' | ');
-  toast(`Превью ${source}: ${serialized.slice(0, 180)}${serialized.length > 180 ? '...' : ''}`);
+  toast(`Предпоказ ${source}: ${serialized.slice(0, 180)}${serialized.length > 180 ? '...' : ''}`);
+}
+
+async function populateSecurityAttemptsUsers() {
+  if (!E.securityAttemptsUser) return;
+  try {
+    if (!state.users.length) {
+      const data = await api('/api/users');
+      state.users = data.items || [];
+    }
+    E.securityAttemptsUser.innerHTML = '';
+    const candidates = (state.users || []).filter((u) => u.is_active);
+    if (!candidates.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'Нет активных пользователей';
+      E.securityAttemptsUser.appendChild(opt);
+      return;
+    }
+    candidates.forEach((u) => {
+      const opt = document.createElement('option');
+      opt.value = Number(u.id);
+      opt.textContent = `${u.full_name} (@${u.username})`;
+      E.securityAttemptsUser.appendChild(opt);
+    });
+  } catch {
+    E.securityAttemptsUser.innerHTML = '<option value="">Не удалось загрузить пользователей</option>';
+  }
 }
 
 async function loadSecurity() {
@@ -1290,70 +1370,16 @@ async function loadSecurity() {
     E.secDlpWarn.value = Number(s.dlp_warn_score || 40);
     E.secDlpBlock.value = Number(s.dlp_block_score || 80);
     E.secRequireUpper.checked = s.password_require_upper === '1';
+    if (E.secForcePassAll) E.secForcePassAll.checked = false;
     E.secRequireDigit.checked = s.password_require_digit === '1';
     E.secSingleSession.checked = s.single_session_per_user === '1';
     E.secMonitorEnforce.checked = s.monitor_enforce_mode === '1';
     state.securityInitial = getSecurityFormValues();
     syncSecuritySaveVisibility();
-
-    const attempts = await api('/api/security/attempts');
-    E.securityAttemptsList.innerHTML = '';
-    if (!attempts.items.length) {
-      E.securityAttemptsList.innerHTML = '<div class="hint">Неуспешных попыток входа нет.</div>';
-    } else {
-      attempts.items.forEach((it) => {
-        const div = document.createElement('div');
-        div.className = 'task';
-        const blockedUntil = it.blocked_until ? new Date(it.blocked_until).toLocaleString() : 'нет';
-        const loginHtml = Number(it.user_id) > 0
-          ? `${userLinkHtml(it.user_id, it.full_name || it.username, it.username || '')}`
-          : esc(it.username);
-        div.innerHTML = `<small>Логин: ${loginHtml} | IP: ${esc(it.ip_address)} | Ошибок: ${it.attempts} | Блок до: ${esc(blockedUntil)} | Последняя попытка: ${esc(new Date(it.last_attempt_at).toLocaleString())}</small>`;
-        bindProfileLinks(div);
-        E.securityAttemptsList.appendChild(div);
-      });
-    }
-
-    const incidents = await api('/api/security/incidents');
-    E.securityIncidentsList.innerHTML = '';
-    if (!incidents.items.length) {
-      E.securityIncidentsList.innerHTML = '<div class="hint">Инцидентов безопасности не зафиксировано.</div>';
-    } else {
-      incidents.items.forEach((it) => {
-        const div = document.createElement('div');
-        div.className = 'task';
-        const actor = Number(it.user_id) > 0
-          ? userLinkHtml(it.user_id, it.full_name || it.username || 'Пользователь', it.username || '')
-          : esc(it.username || 'Неизвестный пользователь');
-        div.innerHTML = `
-          <strong>${esc(new Date(it.created_at).toLocaleString())}</strong>
-          <div><small>Тип: ${esc(it.incident_type)} | Критичность: ${esc(it.severity)}</small></div>
-          <div><small>Пользователь: ${actor} | IP: ${esc(it.ip_address || '-')}</small></div>
-          <div><small>${esc(it.message)}</small></div>
-        `;
-        bindProfileLinks(div);
-        E.securityIncidentsList.appendChild(div);
-      });
-    }
-
-    const [monitorData, feedsData, integrityData, auditData] = await Promise.all([
-      api('/api/security/monitor/summary'),
-      api('/api/security/threat-feeds'),
-      api('/api/security/integrity/status'),
-      api('/api/security/audit-report/latest'),
-    ]);
-    renderSecurityMonitorSummary(monitorData.summary || null);
-    renderThreatFeeds(feedsData.items || []);
-    renderIntegrityStatus(integrityData || null);
-    renderSecurityAuditReport(auditData.item || null);
+    await populateSecurityAttemptsUsers();
   } else {
     state.securityInitial = null;
     E.securitySaveBtn?.classList.add('hidden');
-    E.securityIncidentsList.innerHTML = '<div class="hint">Инциденты доступны только администратору.</div>';
-    E.securityMonitorSummary.innerHTML = '<div class="hint">Сводка монитора доступна только администратору.</div>';
-    E.securityThreatFeedsList.innerHTML = '<div class="hint">Управление базами угроз доступно только администратору.</div>';
-    E.securityIntegrityList.innerHTML = '<div class="hint">Контроль целостности доступен только администратору.</div>';
-    E.securityAuditReport.innerHTML = '<div class="hint">Отчет ИБ доступен только администратору.</div>';
   }
 
   const sessions = await api('/api/security/sessions');
@@ -1376,7 +1402,7 @@ async function loadSecurity() {
     const uaShort = it.user_agent ? `${String(it.user_agent).slice(0, 96)}${String(it.user_agent).length > 96 ? '...' : ''}` : 'не указан';
     div.innerHTML = `
       <strong>${userLinkHtml(it.user_id, it.full_name || it.username, it.username || '')}${it.is_current ? ' (текущая)' : ''}</strong>
-      <div><small>Создана: ${new Date(it.created_at).toLocaleString()} | Истекает: ${new Date(it.expires_at).toLocaleString()}</small></div>
+      <div><small>Создана: ${formatDateTime(it.created_at)} | Истекает: ${formatDateTime(it.expires_at)}</small></div>
       <div><small>IP: ${esc(it.ip_address || '-')} | Device: ${esc(it.device_id || '-')}</small></div>
       <div><small>UA: ${esc(uaShort)}</small></div>
       <button class="ghost" data-revoke>Завершить сессию</button>
@@ -1390,16 +1416,112 @@ async function loadSecurity() {
   });
 }
 
+async function loadSecurityMonitorTab() {
+  if (state.user.role !== 'admin') {
+    E.securityMonitorSummaryTab.innerHTML = '<div class="hint">Доступно только администратору.</div>';
+    E.securityAttemptsListTab.innerHTML = '';
+    E.securityIncidentsListTab.innerHTML = '';
+    return;
+  }
+  const [monitorData, attempts, incidents] = await Promise.all([
+    api('/api/security/monitor/summary'),
+    api('/api/security/attempts'),
+    api('/api/security/incidents'),
+  ]);
+  renderSecurityMonitorSummary(monitorData.summary || null, E.securityMonitorSummaryTab);
+
+  E.securityAttemptsListTab.innerHTML = '';
+  (attempts.items || []).forEach((it) => {
+    const div = document.createElement('div');
+    div.className = 'task';
+    const blockedUntil = it.blocked_until ? formatDateTime(it.blocked_until) : 'нет';
+    const loginHtml = Number(it.user_id) > 0
+      ? `${userLinkHtml(it.user_id, it.full_name || it.username, it.username || '')}`
+      : esc(it.username);
+    div.innerHTML = `<small>Логин: ${loginHtml} | IP: ${esc(it.ip_address)} | Ошибок: ${it.attempts} | Блок до: ${esc(blockedUntil)} | Последняя попытка: ${esc(formatDateTime(it.last_attempt_at))}</small>`;
+    bindProfileLinks(div);
+    E.securityAttemptsListTab.appendChild(div);
+  });
+  if (!(attempts.items || []).length) E.securityAttemptsListTab.innerHTML = '<div class="hint">Попыток нет.</div>';
+
+  E.securityIncidentsListTab.innerHTML = '';
+  (incidents.items || []).forEach((it) => {
+    const div = document.createElement('div');
+    div.className = 'task';
+    const actor = Number(it.user_id) > 0
+      ? userLinkHtml(it.user_id, it.full_name || it.username || 'Пользователь', it.username || '')
+      : esc(it.username || 'Неизвестный пользователь');
+    div.innerHTML = `
+      <strong>${esc(formatDateTime(it.created_at))}</strong>
+      <div><small>Тип: ${esc(it.incident_type)} | Критичность: ${esc(it.severity)}</small></div>
+      <div><small>Пользователь: ${actor} | IP: ${esc(it.ip_address || '-')}</small></div>
+      <div><small>${esc(it.message)}</small></div>
+    `;
+    bindProfileLinks(div);
+    E.securityIncidentsListTab.appendChild(div);
+  });
+  if (!(incidents.items || []).length) E.securityIncidentsListTab.innerHTML = '<div class="hint">Инцидентов нет.</div>';
+}
+
+async function loadThreatFeedsTab() {
+  if (state.user.role !== 'admin') {
+    E.securityThreatFeedsListTab.innerHTML = '<div class="hint">Доступно только администратору.</div>';
+    return;
+  }
+  try {
+    const feedsData = await api('/api/security/threat-feeds');
+    renderThreatFeeds(feedsData.items || [], E.securityThreatFeedsListTab);
+  } catch (e) {
+    E.securityThreatFeedsListTab.innerHTML = `<div class="hint">Ошибка загрузки баз угроз: ${esc(e.message || 'unknown')}</div>`;
+  }
+}
+
+async function loadIntegrityTab() {
+  if (state.user.role !== 'admin') {
+    E.securityIntegrityListTab.innerHTML = '<div class="hint">Доступно только администратору.</div>';
+    const historyNode = document.getElementById('security-integrity-history-tab');
+    if (historyNode) historyNode.innerHTML = '';
+    return;
+  }
+  try {
+    const [integrityData, historyData] = await Promise.all([
+      api('/api/security/integrity/status'),
+      api('/api/security/integrity/history?limit=120'),
+    ]);
+    renderIntegrityStatus(integrityData || null, E.securityIntegrityListTab);
+    renderIntegrityHistory(historyData.items || [], document.getElementById('security-integrity-history-tab'));
+  } catch (e) {
+    E.securityIntegrityListTab.innerHTML = `<div class="hint">Ошибка загрузки контроля целостности: ${esc(e.message || 'unknown')}</div>`;
+    const historyNode = document.getElementById('security-integrity-history-tab');
+    if (historyNode) historyNode.innerHTML = '<div class="hint">История недоступна.</div>';
+  }
+}
+
+async function loadSecurityAuditTab() {
+  if (state.user.role !== 'admin') {
+    E.securityAuditReportTab.innerHTML = '<div class="hint">Доступно только администратору.</div>';
+    state.securityAuditLatest = null;
+    return;
+  }
+  try {
+    const auditData = await api('/api/security/audit-report/latest');
+    state.securityAuditLatest = auditData.item || null;
+    renderSecurityAuditReport(auditData.item || null, E.securityAuditReportTab);
+  } catch (e) {
+    state.securityAuditLatest = null;
+    E.securityAuditReportTab.innerHTML = `<div class="hint">Ошибка загрузки отчета ИБ: ${esc(e.message || 'unknown')}</div>`;
+  }
+}
+
 function friendUserLine(u) {
   const orgLine = u.org_unit_id ? `<small>Подразделение: ${orgUnitLinkHtml(u.org_unit_id, u.org_unit_name || 'Подразделение')}</small>` : '';
-  return `<strong>${userLinkHtml(u.id, u.full_name, u.username)}</strong><div>${esc(positionLabel(u.position || ''))}${u.department ? ` • ${esc(departmentLabel(u.department))}` : ''}</div>${orgLine}`;
+  return `<strong>${userLinkHtml(u.id, u.full_name, u.username)}</strong><div>${roleLabel(u.role || 'employee')}${u.department ? ` • ${esc(departmentLabel(u.department))}` : ''}</div>${orgLine}`;
 }
 
 function friendMatchesQuery(userObj, queryLower) {
   const text = [
     userObj.full_name,
     userObj.username,
-    positionLabel(userObj.position || ''),
     departmentLabel(userObj.department || ''),
     userObj.org_unit_name || '',
   ].join(' ').toLowerCase();
@@ -1441,7 +1563,7 @@ function incomingCard(r) {
   div.className = 'user';
   div.innerHTML = `
     ${friendUserLine(r.user)}
-    <small>Заявка от ${new Date(r.created_at).toLocaleString()}</small>
+    <small>Заявка от ${formatDateTime(r.created_at)}</small>
     <div class="row">
       <button data-accept>Принять</button>
       <button data-reject class="ghost">Отклонить</button>
@@ -1469,7 +1591,7 @@ function outgoingCard(r) {
   div.className = 'user';
   div.innerHTML = `
     ${friendUserLine(r.user)}
-    <small>Заявка отправлена ${new Date(r.created_at).toLocaleString()}</small>
+    <small>Заявка отправлена ${formatDateTime(r.created_at)}</small>
     <div class="row">
       <button data-cancel class="ghost">Отменить заявку</button>
       <button data-open class="ghost">Профиль</button>
@@ -1569,10 +1691,13 @@ async function refreshNavBadges() {
     let taskCount = 0;
     let friendCount = 0;
     let taskRequestCount = 0;
+    let notificationsCount = 0;
     const stats = await api('/api/dashboard/stats');
     taskCount = Number(state.user.role === 'admin' ? stats.tasks_open : (stats.my_tasks ?? stats.tasks_open ?? 0));
     const incomingRes = await api('/api/friends/requests/incoming');
     friendCount = (incomingRes.items || []).length;
+    const notificationsRes = await api('/api/notifications?unread_only=true');
+    notificationsCount = Number(notificationsRes.unread || (notificationsRes.items || []).length || 0);
     if (state.user.role === 'admin' || state.user.is_org_head) {
       const reqRes = await api('/api/task-requests?status=pending');
       taskRequestCount = (reqRes.items || []).length;
@@ -1580,9 +1705,111 @@ async function refreshNavBadges() {
     state.badges.tasks = taskCount;
     state.badges.friends = friendCount;
     state.badges['task-requests'] = taskRequestCount;
+    state.badges.notifications = notificationsCount;
     renderNav();
   } catch {
     // Ignore badge refresh failures to avoid blocking UI.
+  }
+}
+
+async function runLiveUpdatesTick() {
+  if (!state.user || state.liveUpdatesBusy) return;
+  state.liveUpdatesBusy = true;
+  try {
+    await refreshNavBadges();
+    await loadNotifications();
+    if (state.view === 'friends') await loadFriends();
+    if (state.view === 'tasks') {
+      await loadTasks();
+      await loadStats();
+    }
+    if (state.view === 'task-requests') await loadTaskRequests();
+    if (state.view === 'notifications') await loadNotificationsPage();
+  } catch {
+    // Ignore transient polling errors.
+  } finally {
+    state.liveUpdatesBusy = false;
+  }
+}
+
+function stopLiveUpdates() {
+  if (state.liveUpdatesTimer) {
+    clearInterval(state.liveUpdatesTimer);
+    state.liveUpdatesTimer = null;
+  }
+  state.liveUpdatesBusy = false;
+}
+
+function startLiveUpdates() {
+  stopLiveUpdates();
+  state.liveUpdatesTimer = setInterval(() => {
+    runLiveUpdatesTick();
+  }, 60000);
+}
+
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+
+function stopInactivityWatch() {
+  if (state.inactivityTimer) {
+    clearTimeout(state.inactivityTimer);
+    state.inactivityTimer = null;
+  }
+  state.lastUserActivityTs = 0;
+}
+
+function scheduleInactivityTimeout() {
+  if (!state.user || state.reauthRequired || state.user.force_password_change) return;
+  if (state.inactivityTimer) clearTimeout(state.inactivityTimer);
+  state.inactivityTimer = setTimeout(() => {
+    if (!state.user || state.reauthRequired || state.user.force_password_change) return;
+    showReauthOverlay('Сеанс заблокирован из-за 15 минут бездействия. Введите пароль для продолжения.');
+  }, IDLE_TIMEOUT_MS);
+}
+
+function noteUserActivity() {
+  if (!state.user || state.reauthRequired || state.user.force_password_change) return;
+  const now = Date.now();
+  if (now - Number(state.lastUserActivityTs || 0) < 1000) return;
+  state.lastUserActivityTs = now;
+  scheduleInactivityTimeout();
+}
+
+function bindInactivityWatchers() {
+  if (state.inactivityBound) return;
+  const events = ['click', 'keydown', 'mousemove', 'scroll', 'touchstart'];
+  events.forEach((evt) => {
+    window.addEventListener(evt, noteUserActivity, { passive: true });
+  });
+  state.inactivityBound = true;
+}
+
+function startInactivityWatch() {
+  bindInactivityWatchers();
+  state.reauthRequired = false;
+  state.lastUserActivityTs = Date.now();
+  scheduleInactivityTimeout();
+}
+
+function showReauthOverlay(reason = '') {
+  if (!E.reauthOverlay) return;
+  state.reauthRequired = true;
+  stopLiveUpdates();
+  stopInactivityWatch();
+  if (E.reauthReason) E.reauthReason.textContent = reason;
+  if (E.reauthMsg) E.reauthMsg.textContent = '';
+  if (E.reauthPassword) E.reauthPassword.value = '';
+  const username = state.user?.username || getSavedUsername() || 'не определен';
+  if (E.reauthUsername) E.reauthUsername.textContent = username;
+  E.reauthOverlay.classList.remove('hidden');
+}
+
+function hideReauthOverlay() {
+  if (!E.reauthOverlay) return;
+  E.reauthOverlay.classList.add('hidden');
+  state.reauthRequired = false;
+  if (state.user && !state.user.force_password_change && E.app && !E.app.classList.contains('hidden')) {
+    startLiveUpdates();
+    startInactivityWatch();
   }
 }
 
@@ -1590,7 +1817,7 @@ function initAuthView() {
   state.user.is_org_head = Boolean(state.user.is_org_head);
   E.miniName.innerHTML = userLinkHtml(state.user.id, state.user.full_name, state.user.username);
   bindProfileLinks(E.miniName);
-  E.miniRole.textContent = `${roleLabel(state.user.role)} • ${positionLabel(state.user.position || 'Без должности')}`;
+  E.miniRole.textContent = `${roleLabel(state.user.role)} • ${departmentLabel(state.user.department || state.user.org_unit_name || 'Без подразделения')}`;
   E.postForm.classList.toggle('hidden', state.user.role !== 'admin');
   E.publishWrap.classList.toggle('hidden', state.user.role !== 'admin');
   E.publishHint.classList.toggle('hidden', state.user.role !== 'admin');
@@ -1607,13 +1834,42 @@ function initAuthView() {
   E.taskRequestForm?.classList.add('hidden');
 }
 
+function showLoginScreen() {
+  hideReauthOverlay();
+  stopInactivityWatch();
+  E.loginScreen.classList.remove('hidden');
+  E.forceScreen?.classList.add('hidden');
+  E.app.classList.add('hidden');
+}
+
+function showAppScreen() {
+  hideReauthOverlay();
+  E.loginScreen.classList.add('hidden');
+  E.forceScreen?.classList.add('hidden');
+  E.app.classList.remove('hidden');
+}
+
+function showForcePasswordScreen(message = '') {
+  hideReauthOverlay();
+  stopInactivityWatch();
+  E.loginScreen.classList.add('hidden');
+  E.app.classList.add('hidden');
+  E.forceScreen?.classList.remove('hidden');
+  if (E.forceMsg) E.forceMsg.textContent = message;
+}
+
 async function bootstrap() {
   closeTransientOverlays();
+  stopLiveUpdates();
+  stopInactivityWatch();
   try {
     const me = await api('/api/auth/me');
     state.user = me.user;
-    E.loginScreen.classList.add('hidden');
-    E.app.classList.remove('hidden');
+    if (state.user.force_password_change) {
+      showForcePasswordScreen('Требуется обязательная смена пароля');
+      return;
+    }
+    showAppScreen();
     initAuthView();
     await loadMetaOptions();
     await loadStats();
@@ -1621,12 +1877,27 @@ async function bootstrap() {
     if (state.user.role === 'admin') await loadUsers();
     resetPostEditor();
     resetProfilePostEditor();
-    await setView('wall');
+    const preferred = getLastView();
+    const allowedViews = new Set();
+    navItems().forEach((item) => {
+      if (item.children?.length) {
+        item.children.forEach((child) => allowedViews.add(child.id));
+      } else {
+        allowedViews.add(item.id);
+      }
+    });
+    const targetView = allowedViews.has(preferred) ? preferred : 'wall';
+    await setView(targetView);
+    startLiveUpdates();
+    startInactivityWatch();
   } catch {
+    stopLiveUpdates();
+    stopInactivityWatch();
     closeTransientOverlays();
     clearToken();
-    E.loginScreen.classList.remove('hidden');
-    E.app.classList.add('hidden');
+    showLoginScreen();
   }
 }
+
+
 

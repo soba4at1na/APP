@@ -7,21 +7,11 @@ from app.core.automation import process_all_automations, revoke_user_sessions
 from app.core.auth import audit_log, current_user, require_admin
 from app.core.crypto import hash_password
 from app.core.db import db_conn, now_utc
-from app.core.options import infer_org_unit_id_by_department, validate_position, validate_position_department, validate_org_unit
+from app.core.options import validate_org_unit
 from app.core.security import validate_password_policy
 from app.schemas import UserCreatePayload, UserUpdatePayload
 
 router = APIRouter(tags=["admin"])
-
-
-HEAD_POSITION = "Руководитель отдела"
-
-
-def _is_user_org_head(user_id: int) -> bool:
-    with db_conn() as conn:
-        row = conn.execute("SELECT 1 FROM org_units WHERE head_user_id = ? LIMIT 1", (user_id,)).fetchone()
-    return bool(row)
-
 
 def normalize_hire_date(value: str | None, fallback_iso: str) -> str:
     raw = (value or "").strip()
@@ -36,6 +26,14 @@ def normalize_hire_date(value: str | None, fallback_iso: str) -> str:
     return raw
 
 
+def department_from_org_unit(org_unit_id: int | None) -> str:
+    if org_unit_id is None:
+        return ""
+    with db_conn() as conn:
+        row = conn.execute("SELECT name FROM org_units WHERE id = ?", (int(org_unit_id),)).fetchone()
+    return (row["name"] if row else "") or ""
+
+
 @router.get("/api/users")
 def list_users(user=Depends(current_user)) -> dict:
     require_admin(user)
@@ -45,7 +43,7 @@ def list_users(user=Depends(current_user)) -> dict:
             SELECT
                 u.id, u.username, u.full_name, u.role, u.is_active, u.created_at,
                 u.position, u.department, u.org_unit_id, ou.name AS org_unit_name,
-                u.bio, u.hire_date, u.hire_position
+                u.bio, u.hire_date, u.hire_position, u.force_password_change
             FROM users u
             LEFT JOIN org_units ou ON ou.id = u.org_unit_id
             ORDER BY u.id
@@ -68,6 +66,7 @@ def list_users(user=Depends(current_user)) -> dict:
                 "bio": row["bio"] or "",
                 "hire_date": row["hire_date"] or "",
                 "hire_position": row["hire_position"] or "",
+                "force_password_change": bool(int(row["force_password_change"] or 0)),
             }
             for row in rows
         ]
@@ -79,18 +78,11 @@ def create_user(payload: UserCreatePayload, request: Request, user=Depends(curre
     require_admin(user)
 
     username = payload.username.strip().lower()
-    validate_position_department(payload.position.strip(), payload.department.strip())
-    hire_position = payload.position.strip()
-    validate_position(hire_position)
-    if hire_position == HEAD_POSITION:
-        raise HTTPException(
-            status_code=400,
-            detail="Должность 'Руководитель отдела' назначается только через вкладку Структура",
-        )
     org_unit_id = payload.org_unit_id
     if org_unit_id is None:
-        org_unit_id = infer_org_unit_id_by_department(payload.department.strip(), payload.role)
+        raise HTTPException(status_code=400, detail="Выберите подразделение пользователя")
     validate_org_unit(org_unit_id)
+    department = department_from_org_unit(org_unit_id)
     validate_password_policy(payload.password)
     pwd_hash, pwd_salt = hash_password(payload.password)
     ts = now_utc().isoformat()
@@ -111,11 +103,11 @@ def create_user(payload: UserCreatePayload, request: Request, user=Depends(curre
                     payload.role,
                     ts,
                     ts,
-                    payload.position.strip(),
-                    payload.department.strip(),
+                    "Сотрудник",
+                    department,
                     org_unit_id,
                     hire_date,
-                    hire_position,
+                    "Сотрудник",
                 ),
             )
     except sqlite3.IntegrityError as exc:
@@ -152,52 +144,18 @@ def update_user(user_id: int, payload: UserUpdatePayload, request: Request, user
         updates.append("is_active = ?")
         params.append(int(payload.is_active))
     if payload.position is not None:
-        target_position = payload.position.strip()
-        target_is_head = _is_user_org_head(int(user_id))
-        if target_position == HEAD_POSITION and not target_is_head:
-            raise HTTPException(
-                status_code=400,
-                detail="Назначить 'Руководитель отдела' можно только через вкладку Структура",
-            )
-        if target_is_head and target_position != HEAD_POSITION:
-            raise HTTPException(
-                status_code=400,
-                detail="Для действующего руководителя отдела должность меняется через вкладку Структура",
-            )
-        if payload.department is None:
-            with db_conn() as conn:
-                current = conn.execute("SELECT department FROM users WHERE id = ?", (user_id,)).fetchone()
-            current_dep = (current["department"] if current else "").strip()
-            validate_position_department(target_position, current_dep)
-        updates.append("position = ?")
-        params.append(target_position)
-    if payload.department is not None:
-        if payload.position is None:
-            with db_conn() as conn:
-                current = conn.execute("SELECT position FROM users WHERE id = ?", (user_id,)).fetchone()
-            current_pos = (current["position"] if current else "").strip()
-            validate_position_department(current_pos, payload.department.strip())
-        updates.append("department = ?")
-        params.append(payload.department.strip())
-    if payload.position is not None and payload.department is not None:
-        validate_position_department(payload.position.strip(), payload.department.strip())
+        raise HTTPException(status_code=400, detail="Редактирование должности отключено")
     if payload.org_unit_id is not None:
         validate_org_unit(payload.org_unit_id)
         updates.append("org_unit_id = ?")
         params.append(payload.org_unit_id)
-    elif payload.department is not None:
-        with db_conn() as conn:
-            current_role_row = conn.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
-        role_for_unit = payload.role or ((current_role_row["role"] if current_role_row else "") or "employee")
-        inferred_unit = infer_org_unit_id_by_department(payload.department.strip(), role_for_unit)
-        if inferred_unit is not None:
-            updates.append("org_unit_id = ?")
-            params.append(inferred_unit)
+        updates.append("department = ?")
+        params.append(department_from_org_unit(payload.org_unit_id))
     if payload.hire_date is not None:
         updates.append("hire_date = ?")
         params.append(normalize_hire_date(payload.hire_date, now_utc().isoformat()))
     if payload.hire_position is not None:
-        raise HTTPException(status_code=400, detail="Стартовая должность изменяется только при создании пользователя")
+        raise HTTPException(status_code=400, detail="Редактирование стартовой должности отключено")
     if payload.bio is not None:
         updates.append("bio = ?")
         params.append(payload.bio.strip())
@@ -208,6 +166,9 @@ def update_user(user_id: int, payload: UserUpdatePayload, request: Request, user
         params.append(pwd_hash)
         updates.append("password_salt = ?")
         params.append(pwd_salt)
+    if payload.force_password_change is not None:
+        updates.append("force_password_change = ?")
+        params.append(int(bool(payload.force_password_change)))
 
     if not updates:
         raise HTTPException(status_code=400, detail="Нет данных для обновления")

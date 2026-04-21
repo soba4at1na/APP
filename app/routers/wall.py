@@ -49,7 +49,7 @@ def _posts_rows(
     limit: int = 30,
     offset: int = 0,
 ):
-    q = "%" + search.strip().lower() + "%"
+    search_q = search.strip().casefold()
     where: list[str] = []
     params: list[object] = []
 
@@ -73,14 +73,11 @@ def _posts_rows(
         )
         params.extend([viewer_id, viewer_id, viewer_id])
 
-    if search.strip():
-        where.append("(LOWER(p.text) LIKE ? OR LOWER(p.title) LIKE ?)")
-        params.extend([q, q])
     if author_id is not None:
         where.append("p.author_id = ?")
         params.append(author_id)
 
-    sql = f"""
+    sql_base = f"""
         SELECT
             p.id,
             p.title,
@@ -99,11 +96,19 @@ def _posts_rows(
         JOIN users u ON u.id = p.author_id
         WHERE {' AND '.join(where)}
         ORDER BY p.created_at DESC
-        LIMIT ? OFFSET ?
     """
-    params = [viewer_id, *params, limit, offset]
+    params = [viewer_id, *params]
     with db_conn() as conn:
-        return conn.execute(sql, tuple(params)).fetchall()
+        if not search_q:
+            sql = f"{sql_base} LIMIT ? OFFSET ?"
+            return conn.execute(sql, tuple([*params, limit, offset])).fetchall()
+        rows = conn.execute(sql_base, tuple(params)).fetchall()
+    filtered = []
+    for row in rows:
+        haystack = f"{row['title'] or ''} {row['text'] or ''}".casefold()
+        if search_q in haystack:
+            filtered.append(row)
+    return filtered[offset:offset + limit]
 
 
 @router.get("/api/wall/posts")

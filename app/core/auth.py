@@ -1,5 +1,7 @@
 import sqlite3
+import time
 from datetime import datetime, timedelta
+from threading import Lock
 from typing import Any
 
 from fastapi import Cookie, HTTPException, Request
@@ -7,6 +9,10 @@ from fastapi import Cookie, HTTPException, Request
 from app.core.crypto import sanitize_details, token_hash
 from app.core.db import SESSION_COOKIE, db_conn, now_utc
 from app.core.security import get_int_setting
+
+_SESSIONS_CLEANUP_LOCK = Lock()
+_LAST_SESSIONS_CLEANUP_TS = 0.0
+_SESSIONS_CLEANUP_INTERVAL_SECONDS = 60.0
 
 
 def audit_log(user_id: int | None, action: str, details: Any, ip: str | None = None) -> None:
@@ -36,12 +42,31 @@ def user_dict(row: sqlite3.Row) -> dict[str, Any]:
         "bio": row["bio"] or "",
         "hire_date": row["hire_date"] or "",
         "hire_position": row["hire_position"] or "",
+        "force_password_change": bool(int(row["force_password_change"] or 0)) if "force_password_change" in row.keys() else False,
     }
 
 
-def clear_expired_sessions() -> None:
-    with db_conn() as conn:
-        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now_utc().isoformat(),))
+def clear_expired_sessions(force: bool = False) -> None:
+    global _LAST_SESSIONS_CLEANUP_TS
+    now_ts = time.monotonic()
+    if not force and (now_ts - _LAST_SESSIONS_CLEANUP_TS) < _SESSIONS_CLEANUP_INTERVAL_SECONDS:
+        return
+
+    if not _SESSIONS_CLEANUP_LOCK.acquire(blocking=False):
+        return
+    try:
+        now_ts = time.monotonic()
+        if not force and (now_ts - _LAST_SESSIONS_CLEANUP_TS) < _SESSIONS_CLEANUP_INTERVAL_SECONDS:
+            return
+        try:
+            with db_conn() as conn:
+                conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now_utc().isoformat(),))
+            _LAST_SESSIONS_CLEANUP_TS = now_ts
+        except sqlite3.OperationalError:
+            # Не блокируем авторизацию из-за временного lock в SQLite.
+            return
+    finally:
+        _SESSIONS_CLEANUP_LOCK.release()
 
 
 def auth_user_from_token(token: str | None) -> sqlite3.Row:
@@ -69,7 +94,8 @@ def auth_user_from_token(token: str | None) -> sqlite3.Row:
                 ) AS headed_units_count,
                 u.bio,
                 u.hire_date,
-                u.hire_position
+                u.hire_position,
+                u.force_password_change
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             LEFT JOIN org_units ou ON ou.id = u.org_unit_id
@@ -101,7 +127,19 @@ def extract_session_token(request: Request, cookie_token: str | None) -> str | N
 
 
 def current_user(request: Request, session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> sqlite3.Row:
-    return auth_user_from_token(extract_session_token(request, session_token))
+    user = auth_user_from_token(extract_session_token(request, session_token))
+    if bool(int(user["force_password_change"] or 0)):
+        allowed_paths = {
+            "/api/auth/me",
+            "/api/auth/logout",
+            "/api/profile/password",
+            "/api/profile/password/force",
+            "/api/profile/me",
+            "/",
+        }
+        if request.url.path not in allowed_paths:
+            raise HTTPException(status_code=403, detail="Требуется обязательная смена пароля")
+    return user
 
 
 def check_rate_limit(username: str, ip: str) -> None:

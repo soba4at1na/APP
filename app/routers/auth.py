@@ -1,4 +1,5 @@
 from datetime import timedelta
+from datetime import timezone
 
 from fastapi import APIRouter, Cookie, HTTPException, Request, Response
 
@@ -18,12 +19,13 @@ from app.core.security import get_bool_setting, get_int_setting
 from app.schemas import LoginPayload
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+ORENBURG_TZ = timezone(timedelta(hours=5))
 
 
-def _within_login_window(hour_utc: int, start_hour: int, end_hour: int) -> bool:
+def _within_login_window(hour_local: int, start_hour: int, end_hour: int) -> bool:
     if start_hour <= end_hour:
-        return start_hour <= hour_utc <= end_hour
-    return hour_utc >= start_hour or hour_utc <= end_hour
+        return start_hour <= hour_local <= end_hour
+    return hour_local >= start_hour or hour_local <= end_hour
 
 
 def _device_id_from_request(request: Request, ip: str, username: str) -> str:
@@ -58,13 +60,15 @@ def login(payload: LoginPayload, request: Request, response: Response) -> dict:
     login_window_end_hour = get_int_setting("login_window_end_hour")
     single_session_per_user = get_bool_setting("single_session_per_user")
     now_dt = now_utc()
-    if not _within_login_window(now_dt.hour, login_window_start_hour, login_window_end_hour):
+    local_hour = now_dt.astimezone(ORENBURG_TZ).hour
+    if not _within_login_window(local_hour, login_window_start_hour, login_window_end_hour):
         audit_log(
             int(user["id"]),
             "LOGIN_BLOCKED_WINDOW",
             {
                 "username": user["username"],
-                "hour_utc": now_dt.hour,
+                "hour_local": local_hour,
+                "timezone": "UTC+5",
                 "window_start_hour": login_window_start_hour,
                 "window_end_hour": login_window_end_hour,
             },

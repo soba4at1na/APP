@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from app.core.db import db_conn, now_utc
 from app.core.integrity import get_integrity_status
 from app.core.security import get_security_settings
-from app.core.threat_intel import list_threat_feeds
+from app.core.threat_intel import ThreatFeedError, feed_preview, list_threat_feeds
 
 AUTO_LAST_REPORT_KEY = "security_audit_last_auto_report_at"
 AUTO_LAST_ATTEMPT_KEY = "security_audit_last_auto_report_attempt_at"
@@ -94,7 +94,28 @@ def _collect_metrics(window_days: int = 7) -> dict:
     }
 
 
-def _build_recommendations(metrics: dict, settings: dict[str, str], feeds: dict, integrity: dict) -> list[str]:
+def _collect_cve_snapshot(limit: int = 8) -> dict:
+    try:
+        raw = feed_preview("cve", limit=limit)
+    except ThreatFeedError as exc:
+        return {"items": [], "error": str(exc)}
+    items: list[dict] = []
+    for row in raw.get("items", []) or []:
+        if not isinstance(row, dict):
+            continue
+        items.append(
+            {
+                "cve": row.get("cveID") or row.get("cve") or row.get("id") or "",
+                "vendor": row.get("vendorProject") or "",
+                "product": row.get("product") or "",
+                "due_date": row.get("dueDate") or "",
+                "ransomware": row.get("knownRansomwareCampaignUse") or "",
+            }
+        )
+    return {"items": items, "error": ""}
+
+
+def _build_recommendations(metrics: dict, settings: dict[str, str], feeds: dict, integrity: dict, cve_snapshot: dict) -> list[str]:
     recs: list[str] = []
 
     min_len = int(settings.get("password_min_length", "8") or "8")
@@ -132,6 +153,14 @@ def _build_recommendations(metrics: dict, settings: dict[str, str], feeds: dict,
             "Нужно обновить базы угроз: " + ", ".join(stale_sources[:4]) + "."
         )
 
+    cve_items = cve_snapshot.get("items") or []
+    if cve_items:
+        recs.append(
+            f"Проверьте релевантность {len(cve_items)} свежих CVE из локальной базы угроз для ваших активов и запланируйте патч-мероприятия."
+        )
+    elif cve_snapshot.get("error"):
+        recs.append("Не удалось получить предпоказ CVE: проверьте локальную копию базы угроз.")
+
     changed = int(integrity.get("summary", {}).get("changed", 0) or 0)
     missing = int(integrity.get("summary", {}).get("missing", 0) or 0)
     if changed or missing:
@@ -148,7 +177,8 @@ def generate_security_audit_report(*, report_type: str = "manual") -> dict:
     metrics = _collect_metrics(window_days=7)
     feeds = list_threat_feeds()
     integrity = get_integrity_status(limit=20)
-    recommendations = _build_recommendations(metrics, settings, feeds, integrity)
+    cve_snapshot = _collect_cve_snapshot(limit=8)
+    recommendations = _build_recommendations(metrics, settings, feeds, integrity, cve_snapshot)
 
     report = {
         "generated_at": now_utc().isoformat(),
@@ -165,6 +195,7 @@ def generate_security_audit_report(*, report_type: str = "manual") -> dict:
             "monitor_enforce_mode": settings.get("monitor_enforce_mode", "1"),
         },
         "threat_feeds": feeds,
+        "cve_snapshot": cve_snapshot,
         "integrity": integrity,
         "recommendations": recommendations,
     }

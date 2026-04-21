@@ -1,9 +1,28 @@
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.core.auth import audit_log, current_user
 from app.core.db import db_conn, now_utc
 
 router = APIRouter(tags=["friends"])
+
+
+def _notify_user(conn, user_id: int, kind: str, title: str, message: str, payload: dict | None = None) -> None:
+    conn.execute(
+        """
+        INSERT INTO notifications (user_id, kind, title, message, payload, dedupe_key, is_read, created_at)
+        VALUES (?, ?, ?, ?, ?, NULL, 0, ?)
+        """,
+        (
+            int(user_id),
+            kind,
+            title,
+            message,
+            json.dumps(payload or {}, ensure_ascii=False),
+            now_utc().isoformat(),
+        ),
+    )
 
 
 def friendship_exists(a: int, b: int) -> bool:
@@ -260,6 +279,14 @@ def send_friend_request(target_user_id: int, request: Request, user=Depends(curr
             """,
             (user["id"], target_user_id, now_utc().isoformat()),
         )
+        _notify_user(
+            conn,
+            int(target_user_id),
+            "friend_request",
+            "Новая заявка в друзья",
+            f"{user['full_name']} (@{user['username']}) отправил(а) вам заявку в друзья.",
+            {"requester_id": int(user["id"])},
+        )
 
     audit_log(user["id"], "FRIEND_REQUEST_SENT", {"target_user_id": target_user_id}, request.client.host if request.client else None)
     return {"message": "Заявка в друзья отправлена"}
@@ -287,6 +314,14 @@ def accept_request(request_id: int, request: Request, user=Depends(current_user)
         conn.execute(
             "UPDATE friend_requests SET status = 'accepted', decided_at = ? WHERE id = ?",
             (now_utc().isoformat(), request_id),
+        )
+        _notify_user(
+            conn,
+            int(fr["requester_id"]),
+            "friend_request_accepted",
+            "Заявка в друзья подтверждена",
+            f"{user['full_name']} (@{user['username']}) принял(а) вашу заявку в друзья.",
+            {"request_id": int(request_id), "target_id": int(user["id"])},
         )
 
     audit_log(user["id"], "FRIEND_REQUEST_ACCEPTED", {"request_id": request_id}, request.client.host if request.client else None)

@@ -47,6 +47,9 @@ uvicorn app.main:app --reload --port 8010
 - `app/core/` — БД, безопасность, общие функции
 - `app/routers/` — API-эндпоинты по модулям
 - `app/schemas.py` — Pydantic-схемы запросов
+- `app/static/js/core.js` — базовый клиентский слой (state/helpers/nav)
+- `app/static/js/views.js` — загрузка и рендер вкладок
+- `app/static/js/events.js` — обработчики UI-событий и bootstrap
 
 ## База данных
 

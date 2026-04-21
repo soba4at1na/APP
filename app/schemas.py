@@ -8,6 +8,7 @@ class LoginPayload(BaseModel):
 
 class ProfilePayload(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
+    bio: str = Field(default="", max_length=300)
 
 
 class UserCreatePayload(BaseModel):
@@ -33,6 +34,7 @@ class UserUpdatePayload(BaseModel):
     bio: str | None = Field(default=None, max_length=300)
     hire_date: str | None = Field(default=None, max_length=10)
     hire_position: str | None = Field(default=None, max_length=120)
+    force_password_change: bool | None = None
 
 
 class WallPostPayload(BaseModel):
@@ -112,6 +114,11 @@ class PasswordChangePayload(BaseModel):
     confirm_new_password: str = Field(min_length=1, max_length=128)
 
 
+class ForcePasswordChangePayload(BaseModel):
+    new_password: str = Field(min_length=1, max_length=128)
+    confirm_new_password: str = Field(min_length=1, max_length=128)
+
+
 class SecuritySettingsPayload(BaseModel):
     password_min_length: int | None = Field(default=None, ge=6, le=64)
     password_require_upper: bool | None = None
@@ -125,6 +132,7 @@ class SecuritySettingsPayload(BaseModel):
     monitor_enforce_mode: bool | None = None
     dlp_warn_score: int | None = Field(default=None, ge=1, le=100)
     dlp_block_score: int | None = Field(default=None, ge=1, le=100)
+    force_password_change_all: bool | None = None
 
 
 class SecurityFeedUpdatePayload(BaseModel):

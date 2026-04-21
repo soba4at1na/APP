@@ -218,6 +218,31 @@ def get_integrity_status(*, limit: int = 80) -> dict:
     }
 
 
+def get_integrity_history(*, limit: int = 200) -> list[dict]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, path, status, expected_sha256, actual_sha256, details, created_at
+            FROM integrity_checks
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "path": r["path"],
+            "status": r["status"],
+            "expected_sha256": r["expected_sha256"] or "",
+            "actual_sha256": r["actual_sha256"] or "",
+            "details": r["details"] or "",
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
 def auto_integrity_check_if_due(now_dt: datetime | None = None) -> dict:
     now_dt = now_dt or now_utc()
     ensure_integrity_baseline()

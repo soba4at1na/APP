@@ -89,6 +89,29 @@ class SmokeHttpTests(unittest.TestCase):
         self.assertGreaterEqual(len(data["items"]), 1)
         self.assertTrue(all(int(item["user_id"]) == self.employee_id for item in data["items"]))
 
+    def test_admin_extended_security_endpoints(self) -> None:
+        status, monitor = api_call("/api/security/monitor/summary", token=self.admin_token)
+        self.assertEqual(status, 200, monitor)
+        self.assertIn("summary", monitor)
+
+        status, feeds = api_call("/api/security/threat-feeds", token=self.admin_token)
+        self.assertEqual(status, 200, feeds)
+        self.assertIn("items", feeds)
+        self.assertGreaterEqual(len(feeds["items"]), 1)
+
+        status, integrity = api_call("/api/security/integrity/status", token=self.admin_token)
+        self.assertEqual(status, 200, integrity)
+        self.assertIn("summary", integrity)
+        self.assertIn("items", integrity)
+
+        status, latest = api_call("/api/security/audit-report/latest", token=self.admin_token)
+        self.assertEqual(status, 200, latest)
+        self.assertIn("item", latest)
+
+        status, preview = api_call("/api/security/threat-feeds/preview?source=bdu_fstec&limit=3", token=self.admin_token)
+        self.assertEqual(status, 200, preview)
+        self.assertIn("items", preview)
+
     def test_task_history_access_control(self) -> None:
         status, data = api_call("/api/tasks", token=self.admin_token)
         self.assertEqual(status, 200)

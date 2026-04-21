@@ -22,6 +22,7 @@ body {
   font-family: "Segoe UI", Tahoma, sans-serif;
   background: linear-gradient(180deg, #eef3f9 0%, var(--bg) 40%, #e8eef6 100%);
   color: var(--text);
+  line-height: 1.4;
 }
 .hidden { display: none !important; }
 
@@ -90,7 +91,7 @@ body {
   box-shadow: var(--shadow-soft);
 }
 
-.left-menu nav { display: grid; gap: 4px; margin-top: 10px; }
+.left-menu nav { display: grid; gap: 6px; margin-top: 12px; }
 .left-menu {
   background: var(--menu-bg);
   border-color: #c8d5e4;
@@ -115,6 +116,21 @@ body {
   color: var(--menu-item);
   font-weight: 600;
   transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+.left-menu .nav-item { width: 100%; }
+.left-menu .nav-parent { margin-top: 4px; }
+.nav-submenu {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 6px 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid #d4e2f1;
+}
+.left-menu .nav-subitem {
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #3a4f6a;
 }
 .nav-badge {
   min-width: 20px;
@@ -154,6 +170,13 @@ body {
 
 .view h2 { margin: 4px 0 14px; }
 .view h3 { margin: 12px 0 8px; }
+.view > .row,
+.view > .stack,
+.view > p.hint,
+.view > input,
+.view > .form-col {
+  margin-bottom: 10px;
+}
 .form-col { display: grid; gap: 10px; margin-bottom: 12px; }
 .max-500 { max-width: 500px; }
 input, textarea, select {
@@ -243,6 +266,13 @@ button:disabled {
   margin: 0;
 }
 .stack { display: grid; gap: 8px; }
+.stack > .task,
+.stack > .doc,
+.stack > .user,
+.stack > .audit-row,
+.stack > .post {
+  margin-bottom: 2px;
+}
 
 .post {
   border: 1px solid var(--line);
@@ -284,6 +314,7 @@ button:disabled {
   overflow-wrap: anywhere;
   word-break: break-word;
   box-shadow: 0 2px 8px rgba(16, 33, 51, 0.04);
+  line-height: 1.45;
 }
 .task .row {
   margin-top: 8px;
@@ -442,6 +473,13 @@ a {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+}
+.security-attempts-modal {
+  width: min(560px, 96vw);
+}
+
+.reauth-modal {
+  width: min(460px, 96vw);
 }
 
 #profile-form .hint {

@@ -33,7 +33,7 @@ REMOTE_FEEDS: dict[str, dict[str, str]] = {
 
 LOCAL_FEEDS: dict[str, dict[str, str]] = {
     "bdu_fstec": {
-        "title": "БДУ ФСТЭК (локальная копия)",
+        "title": "БДУ ФСТЭК",
         "file_name": "bdu_fstec_local.json",
     }
 }
@@ -90,7 +90,7 @@ def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _download_json(url: str, *, timeout_seconds: int = 25, max_bytes: int = 90 * 1024 * 1024) -> Any:
+def _download_json(url: str, *, timeout_seconds: int = 8, max_bytes: int = 90 * 1024 * 1024) -> Any:
     req = urllib.request.Request(
         url,
         method="GET",
@@ -226,15 +226,27 @@ def update_threat_feeds(*, include_remote: bool = True) -> dict:
     results: list[dict[str, Any]] = []
     now_iso = now_utc().isoformat()
 
-    with db_conn() as conn:
-        if include_remote:
-            for source, conf in REMOTE_FEEDS.items():
-                path = _feed_path(source)
-                try:
-                    payload = _download_json(conf["url"])
+    if include_remote:
+        for source, conf in REMOTE_FEEDS.items():
+            path = _feed_path(source)
+            with db_conn() as conn:
+                prev = conn.execute(
+                    "SELECT sha256, records_count, last_success_at FROM threat_feeds WHERE source = ?",
+                    (source,),
+                ).fetchone()
+            prev_sha = (prev["sha256"] if prev else "") or ""
+            prev_records = int(prev["records_count"] or 0) if prev else 0
+            prev_last_success = (prev["last_success_at"] if prev else None)
+
+            try:
+                payload = _download_json(conf["url"])
+                raw_bytes = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                sha = _sha256_of_bytes(raw_bytes)
+                records = _count_records(source, payload)
+                changed = bool(sha and sha != prev_sha)
+                if changed or not path.exists():
                     _write_json(path, payload)
-                    sha = _sha256_of_file(path)
-                    records = _count_records(source, payload)
+                with db_conn() as conn:
                     _upsert_feed_status(
                         conn,
                         source=source,
@@ -244,44 +256,48 @@ def update_threat_feeds(*, include_remote: bool = True) -> dict:
                         last_success_at=now_iso,
                         last_error=None,
                     )
-                    results.append(
-                        {
-                            "source": source,
-                            "title": conf["title"],
-                            "status": "ok",
-                            "records_count": records,
-                            "sha256": sha,
-                            "file_path": str(path),
-                        }
-                    )
-                except Exception as exc:  # noqa: BLE001 - фиксируем ошибку источника и продолжаем остальные
-                    prev = conn.execute(
-                        "SELECT sha256, records_count, last_success_at FROM threat_feeds WHERE source = ?",
-                        (source,),
-                    ).fetchone()
+                results.append(
+                    {
+                        "source": source,
+                        "title": conf["title"],
+                        "status": "updated" if changed else "unchanged",
+                        "changed": changed,
+                        "records_count": records,
+                        "sha256": sha,
+                        "file_path": str(path),
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - фиксируем ошибку источника и продолжаем остальные
+                with db_conn() as conn:
                     _upsert_feed_status(
                         conn,
                         source=source,
                         file_path=path,
-                        sha256=(prev["sha256"] if prev else ""),
-                        records_count=int(prev["records_count"] or 0) if prev else 0,
-                        last_success_at=(prev["last_success_at"] if prev else None),
+                        sha256=prev_sha,
+                        records_count=prev_records,
+                        last_success_at=prev_last_success,
                         last_error=str(exc)[:500],
                     )
-                    results.append(
-                        {
-                            "source": source,
-                            "title": conf["title"],
-                            "status": "error",
-                            "error": str(exc),
-                            "file_path": str(path),
-                        }
-                    )
+                results.append(
+                    {
+                        "source": source,
+                        "title": conf["title"],
+                        "status": "error",
+                        "error": str(exc),
+                        "file_path": str(path),
+                    }
+                )
 
-        bdu_path = _ensure_bdu_local_file()
-        bdu_payload = _read_json(bdu_path)
-        bdu_sha = _sha256_of_file(bdu_path)
-        bdu_count = _count_records("bdu_fstec", bdu_payload)
+    bdu_path = _ensure_bdu_local_file()
+    bdu_payload = _read_json(bdu_path)
+    bdu_sha = _sha256_of_file(bdu_path)
+    bdu_count = _count_records("bdu_fstec", bdu_payload)
+    with db_conn() as conn:
+        prev_bdu = conn.execute(
+            "SELECT sha256 FROM threat_feeds WHERE source = 'bdu_fstec'",
+        ).fetchone()
+    bdu_changed = bool(bdu_sha and bdu_sha != ((prev_bdu["sha256"] if prev_bdu else "") or ""))
+    with db_conn() as conn:
         _upsert_feed_status(
             conn,
             source="bdu_fstec",
@@ -291,16 +307,17 @@ def update_threat_feeds(*, include_remote: bool = True) -> dict:
             last_success_at=now_iso,
             last_error=None,
         )
-        results.append(
-            {
-                "source": "bdu_fstec",
-                "title": LOCAL_FEEDS["bdu_fstec"]["title"],
-                "status": "ok",
-                "records_count": bdu_count,
-                "sha256": bdu_sha,
-                "file_path": str(bdu_path),
-            }
-        )
+    results.append(
+        {
+            "source": "bdu_fstec",
+            "title": LOCAL_FEEDS["bdu_fstec"]["title"],
+            "status": "updated" if bdu_changed else "unchanged",
+            "changed": bdu_changed,
+            "records_count": bdu_count,
+            "sha256": bdu_sha,
+            "file_path": str(bdu_path),
+        }
+    )
 
     return {"updated_at": now_iso, "results": results}
 
@@ -449,7 +466,11 @@ def auto_update_threat_feeds_if_due(now_dt: datetime | None = None) -> dict:
         )
 
     result = update_threat_feeds(include_remote=True)
-    success_remote = sum(1 for x in result["results"] if x.get("source") in REMOTE_FEEDS and x.get("status") == "ok")
+    success_remote = sum(
+        1
+        for x in result["results"]
+        if x.get("source") in REMOTE_FEEDS and x.get("status") in {"updated", "unchanged"}
+    )
 
     with db_conn() as conn:
         if success_remote > 0:

@@ -8,6 +8,7 @@ E.loginForm.addEventListener('submit', async (e) => {
       body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }),
     });
     state.user = data.user;
+    setSavedUsername(data.user?.username || fd.get('username'));
     setToken(data.session_token || '');
     await bootstrap();
   } catch (err) {
@@ -113,36 +114,116 @@ E.postSearch.addEventListener('input', async (e) => {
 
 E.profileForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const fullName = E.profileFullname.value.trim();
-  if (!fullName) {
-    toast('ФИО не может быть пустым', true);
-    return;
+  try {
+    const fullName = E.profileFullname.value.trim();
+    const bio = (E.profileBio?.value || '').trim();
+    if (!fullName) {
+      toast('ФИО не может быть пустым', true);
+      return;
+    }
+    const unchanged = fullName === state.profileFullNameInitial && bio === state.profileBioInitial;
+    if (unchanged) return;
+    await api('/api/profile/me', {
+      method: 'PATCH',
+      body: JSON.stringify({ full_name: fullName, bio }),
+    });
+    toast('Профиль обновлен');
+    const me = await api('/api/auth/me');
+    state.user = me.user;
+    initAuthView();
+    await loadProfile();
+  } catch (err) {
+    toast(err.message || 'Не удалось сохранить профиль', true);
   }
-  if (fullName === state.profileFullNameInitial) return;
-  await api('/api/profile/me', {
-    method: 'PATCH',
-    body: JSON.stringify({ full_name: fullName }),
-  });
-  toast('Профиль обновлен');
-  const me = await api('/api/auth/me');
-  state.user = me.user;
-  initAuthView();
-  await loadProfile();
+});
+
+E.forceLogoutBtn?.addEventListener('click', async () => {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } finally {
+    clearToken();
+    location.reload();
+  }
+});
+
+E.reauthLogoutBtn?.addEventListener('click', async () => {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } finally {
+    clearToken();
+    location.reload();
+  }
 });
 E.profileFullname?.addEventListener('input', syncProfileSaveVisibility);
+E.profileBio?.addEventListener('input', syncProfileSaveVisibility);
 
 E.passwordForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  await api('/api/profile/password', {
-    method: 'POST',
-    body: JSON.stringify({
-      current_password: E.passwordCurrent.value,
-      new_password: E.passwordNew.value,
-      confirm_new_password: E.passwordConfirm.value,
-    }),
-  });
-  E.passwordForm.reset();
-  toast('Пароль обновлен');
+  try {
+    await api('/api/profile/password', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: E.passwordCurrent.value,
+        new_password: E.passwordNew.value,
+        confirm_new_password: E.passwordConfirm.value,
+      }),
+    });
+    E.passwordForm.reset();
+    toast('Пароль обновлен');
+    const me = await api('/api/auth/me');
+    state.user = me.user;
+    initAuthView();
+    await setView('wall');
+  } catch (err) {
+    toast(err.message || 'Не удалось обновить пароль', true);
+  }
+});
+
+E.forcePasswordForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    if (E.forceMsg) E.forceMsg.textContent = '';
+    await api('/api/profile/password/force', {
+      method: 'POST',
+      body: JSON.stringify({
+        new_password: E.forcePasswordNew.value,
+        confirm_new_password: E.forcePasswordConfirm.value,
+      }),
+    });
+    E.forcePasswordForm.reset();
+    toast('Пароль обновлен');
+    await bootstrap();
+  } catch (err) {
+    const message = err.message || 'Не удалось обновить пароль';
+    if (E.forceMsg) E.forceMsg.textContent = message;
+    toast(message, true);
+  }
+});
+
+E.reauthForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    if (E.reauthMsg) E.reauthMsg.textContent = '';
+    const username = state.user?.username || getSavedUsername();
+    if (!username) throw new Error('Не удалось определить пользователя. Войдите заново.');
+    const data = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        username,
+        password: E.reauthPassword.value,
+      }),
+    });
+    state.user = data.user;
+    setSavedUsername(username);
+    setToken(data.session_token || '');
+    hideReauthOverlay();
+    initAuthView();
+    toast('Сессия продлена');
+  } catch (err) {
+    const message = err.message || 'Не удалось выполнить повторный вход';
+    if (E.reauthMsg) E.reauthMsg.textContent = message;
+    toast(message, true);
+  }
 });
 
 E.taskForm.addEventListener('submit', async (e) => {
@@ -256,8 +337,6 @@ E.userForm.addEventListener('submit', async (e) => {
       password: document.getElementById('user-password').value,
       role: document.getElementById('user-role').value,
       hire_date: hireDate,
-      position: E.userPosition.value,
-      department: E.userDepartment.value,
       org_unit_id: Number(E.userOrgUnit.value) || null,
     }),
   });
@@ -269,7 +348,7 @@ E.userForm.addEventListener('submit', async (e) => {
 
 E.optionsOpen?.addEventListener('click', async () => {
   if (!state.user || state.user.role !== 'admin' || state.view !== 'users') return;
-  if (!state.positions.length || !state.departments.length) await loadMetaOptions();
+  if (!state.departments.length) await loadMetaOptions();
   renderOptionsModal();
   E.optionsModal.classList.remove('hidden');
 });
@@ -281,23 +360,15 @@ E.optionsClose?.addEventListener('click', () => {
 E.optionsModal?.addEventListener('click', (e) => {
   if (e.target === E.optionsModal) closeTransientOverlays();
 });
+E.securityAttemptsModal?.addEventListener('click', (e) => {
+  if (e.target === E.securityAttemptsModal) closeTransientOverlays();
+});
+E.securityAttemptsClose?.addEventListener('click', () => {
+  closeTransientOverlays();
+});
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeTransientOverlays();
-});
-
-E.addPositionBtn?.addEventListener('click', async () => {
-  const name = E.newPositionName.value.trim();
-  if (!name) return;
-  try {
-    await api('/api/meta/positions', { method: 'POST', body: JSON.stringify({ name }) });
-    E.newPositionName.value = '';
-    await loadMetaOptions();
-    renderOptionsModal();
-    toast('Должность добавлена');
-  } catch (e) {
-    toast(e.message, true);
-  }
 });
 
 E.addDepartmentBtn?.addEventListener('click', async () => {
@@ -314,13 +385,8 @@ E.addDepartmentBtn?.addEventListener('click', async () => {
   }
 });
 
-E.usersFilterDepartment?.addEventListener('change', async () => {
-  state.userFilters.department = E.usersFilterDepartment.value;
-  await loadUsers();
-});
-
-E.usersFilterPosition?.addEventListener('change', async () => {
-  state.userFilters.position = E.usersFilterPosition.value;
+E.usersFilterOrgUnit?.addEventListener('change', async () => {
+  state.userFilters.orgUnit = E.usersFilterOrgUnit.value;
   await loadUsers();
 });
 
@@ -374,6 +440,7 @@ E.securityForm.addEventListener('submit', async (e) => {
   E.secDlpWarn,
   E.secDlpBlock,
   E.secRequireUpper,
+  E.secForcePassAll,
   E.secRequireDigit,
   E.secSingleSession,
   E.secMonitorEnforce,
@@ -389,26 +456,50 @@ E.secRefresh.addEventListener('click', async () => {
 
 E.secClearAttempts.addEventListener('click', async () => {
   if (state.user.role !== 'admin') {
-    toast('Очистка попыток входа доступна только администратору', true);
+    toast('Сброс попыток входа доступен только администратору', true);
     return;
   }
-  await api('/api/security/attempts', { method: 'DELETE' });
-  toast('Попытки входа очищены');
+  await populateSecurityAttemptsUsers();
+  E.securityAttemptsModal?.classList.remove('hidden');
+});
+
+E.securityAttemptsResetUser?.addEventListener('click', async () => {
+  if (state.user.role !== 'admin') return;
+  const userId = Number(E.securityAttemptsUser?.value || 0);
+  if (!userId) {
+    toast('Выберите пользователя', true);
+    return;
+  }
+  const result = await api(`/api/security/attempts/user/${userId}`, { method: 'DELETE' });
+  const cleared = Number(result.cleared || 0);
+  toast(cleared > 0 ? `Сброшено попыток: ${cleared}` : 'Для выбранного пользователя попыток не найдено');
+  closeTransientOverlays();
   await loadSecurity();
+  await loadSecurityMonitorTab();
   await refreshNavBadges();
 });
 
-E.secFeedsUpdate?.addEventListener('click', async () => {
+E.secFeedsUpdateTab?.addEventListener('click', async () => {
   if (state.user.role !== 'admin') return;
-  await api('/api/security/threat-feeds/update', {
+  const resp = await api('/api/security/threat-feeds/update', {
     method: 'POST',
     body: JSON.stringify({ include_remote: true }),
   });
-  toast('Базы угроз обновлены');
-  await loadSecurity();
+  const results = Array.isArray(resp.results) ? resp.results : [];
+  const updatedCount = results.filter((x) => x.status === 'updated').length;
+  const unchangedCount = results.filter((x) => x.status === 'unchanged').length;
+  const errorCount = results.filter((x) => x.status === 'error').length;
+  if (errorCount > 0) {
+    toast(`Обновление с ошибками: ${errorCount}. Успешно обновлено: ${updatedCount}`, true);
+  } else if (updatedCount === 0 && unchangedCount > 0) {
+    toast('Базы угроз актуальны: изменений не обнаружено');
+  } else {
+    toast(`Базы угроз обновлены: ${updatedCount}, без изменений: ${unchangedCount}`);
+  }
+  await loadThreatFeedsTab();
 });
 
-E.secFeedsPreviewCve?.addEventListener('click', async () => {
+E.secFeedsPreviewCveTab?.addEventListener('click', async () => {
   try {
     await previewThreatFeed('cve');
   } catch (e) {
@@ -416,7 +507,7 @@ E.secFeedsPreviewCve?.addEventListener('click', async () => {
   }
 });
 
-E.secFeedsPreviewMitre?.addEventListener('click', async () => {
+E.secFeedsPreviewMitreTab?.addEventListener('click', async () => {
   try {
     await previewThreatFeed('mitre_attack');
   } catch (e) {
@@ -424,7 +515,7 @@ E.secFeedsPreviewMitre?.addEventListener('click', async () => {
   }
 });
 
-E.secFeedsPreviewBdu?.addEventListener('click', async () => {
+E.secFeedsPreviewBduTab?.addEventListener('click', async () => {
   try {
     await previewThreatFeed('bdu_fstec');
   } catch (e) {
@@ -432,38 +523,55 @@ E.secFeedsPreviewBdu?.addEventListener('click', async () => {
   }
 });
 
-E.secBduImport?.addEventListener('click', async () => {
-  const value = (E.secBduJson?.value || '').trim();
-  if (!value) {
-    toast('Вставьте JSON для локальной БДУ', true);
-    return;
-  }
-  await api('/api/security/threat-feeds/bdu/import', {
-    method: 'POST',
-    body: JSON.stringify({ payload_json: value }),
-  });
-  toast('Локальная БДУ обновлена');
-  E.secBduJson.value = '';
-  await loadSecurity();
-});
-
-E.secIntegrityCheck?.addEventListener('click', async () => {
+E.secIntegrityCheckTab?.addEventListener('click', async () => {
   await api('/api/security/integrity/check', { method: 'POST' });
   toast('Проверка целостности завершена');
-  await loadSecurity();
+  await loadIntegrityTab();
 });
 
-E.secIntegrityRebuild?.addEventListener('click', async () => {
+E.secIntegrityRebuildTab?.addEventListener('click', async () => {
   if (!confirm('Пересоздать эталон целостности? Делайте это только после проверки исходников.')) return;
   await api('/api/security/integrity/rebuild', { method: 'POST' });
   toast('Эталон целостности пересоздан');
-  await loadSecurity();
+  await loadIntegrityTab();
 });
 
-E.secAuditGenerate?.addEventListener('click', async () => {
+E.secAuditGenerateTab?.addEventListener('click', async () => {
   await api('/api/security/audit-report/generate', { method: 'POST' });
   toast('Отчет безопасности сформирован');
-  await loadSecurity();
+  await loadSecurityAuditTab();
+});
+E.secAuditDownloadTab?.addEventListener('click', async () => {
+  if (state.user.role !== 'admin') return;
+  let item = state.securityAuditLatest;
+  if (!item) {
+    const auditData = await api('/api/security/audit-report/latest');
+    item = auditData.item || null;
+  }
+  if (!item) {
+    toast('Сначала сформируйте отчет', true);
+    return;
+  }
+  const payload = {
+    id: item.id,
+    report_type: item.report_type,
+    summary: item.summary,
+    created_at: item.created_at,
+    report: item.report || {},
+  };
+  const content = JSON.stringify(payload, null, 2);
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const dt = new Date();
+  const stamp = `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, '0')}${String(dt.getDate()).padStart(2, '0')}_${String(dt.getHours()).padStart(2, '0')}${String(dt.getMinutes()).padStart(2, '0')}${String(dt.getSeconds()).padStart(2, '0')}`;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `security_audit_${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  toast('Отчет выгружен в файл');
 });
 
 E.securitySessionsToggle?.addEventListener('click', async () => {
@@ -561,11 +669,29 @@ E.orgHeadAssign?.addEventListener('click', async () => {
 
 E.notificationsRefresh?.addEventListener('click', async () => {
   await loadNotifications();
+  if (state.view === 'notifications') await loadNotificationsPage();
 });
 
 E.notificationsMarkRead?.addEventListener('click', async () => {
   await api('/api/notifications/read', { method: 'POST', body: JSON.stringify({ ids: null }) });
   await loadNotifications();
+  if (state.view === 'notifications') await loadNotificationsPage();
+  toast('Уведомления отмечены как прочитанные');
+});
+
+E.notificationsViewRefresh?.addEventListener('click', async () => {
+  await loadNotificationsPage();
+});
+
+E.notificationsViewFilter?.addEventListener('change', async () => {
+  state.notificationsViewFilter = E.notificationsViewFilter.value || 'all';
+  if (state.view === 'notifications') await loadNotificationsPage();
+});
+
+E.notificationsViewMarkRead?.addEventListener('click', async () => {
+  await api('/api/notifications/read', { method: 'POST', body: JSON.stringify({ ids: null }) });
+  await loadNotifications();
+  await loadNotificationsPage();
   toast('Уведомления отмечены как прочитанные');
 });
 

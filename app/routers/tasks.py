@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -82,6 +83,23 @@ def _managed_users(conn, head_user_id: int) -> list[dict]:
         }
         for r in rows
     ]
+
+
+def _notify_user(conn, user_id: int, kind: str, title: str, message: str, payload: dict | None = None) -> None:
+    conn.execute(
+        """
+        INSERT INTO notifications (user_id, kind, title, message, payload, dedupe_key, is_read, created_at)
+        VALUES (?, ?, ?, ?, ?, NULL, 0, ?)
+        """,
+        (
+            int(user_id),
+            kind,
+            title,
+            message,
+            json.dumps(payload or {}, ensure_ascii=False),
+            now_utc().isoformat(),
+        ),
+    )
 
 
 def _requester_can_target(conn, requester_id: int, target_user_id: int) -> bool:
@@ -300,6 +318,14 @@ def create_task(payload: TaskCreatePayload, request: Request, user=Depends(curre
             comment="Задача создана администратором",
             metadata={"source": "admin_create", "priority": payload.priority, "due_date": due_date},
             created_at=ts,
+        )
+        _notify_user(
+            conn,
+            int(payload.assigned_to),
+            "task_assigned",
+            "Новая задача",
+            f"Вам назначена задача «{payload.title.strip()}».",
+            {"task_id": int(task_id), "priority": payload.priority},
         )
 
     audit_log(user["id"], "TASK_CREATED", payload.model_dump(), request.client.host if request.client else None)
@@ -678,6 +704,18 @@ def create_task_request(payload: TaskRequestCreatePayload, request: Request, use
                 ts,
             ),
         )
+        admin_rows = conn.execute(
+            "SELECT id FROM users WHERE role = 'admin' AND is_active = 1"
+        ).fetchall()
+        for admin_row in admin_rows:
+            _notify_user(
+                conn,
+                int(admin_row["id"]),
+                "task_request",
+                "Новый запрос на задачу",
+                f"Руководитель отправил запрос «{payload.title.strip()}».",
+                {"target_user_id": int(payload.target_user_id)},
+            )
 
     audit_log(
         user["id"],
@@ -758,6 +796,22 @@ def review_task_request(request_id: int, payload: TaskRequestDecisionPayload, re
                 """,
                 (comment or "Подтверждено администратором", user["id"], now_ts, now_ts, request_id),
             )
+            _notify_user(
+                conn,
+                int(row["requester_id"]),
+                "task_request_approved",
+                "Запрос на задачу подтвержден",
+                f"Запрос «{row['title']}» подтвержден администратором.",
+                {"request_id": int(request_id), "task_id": int(new_task_id)},
+            )
+            _notify_user(
+                conn,
+                int(row["target_user_id"]),
+                "task_assigned",
+                "Новая задача по запросу",
+                f"Вам назначена задача «{row['title']}».",
+                {"request_id": int(request_id), "task_id": int(new_task_id)},
+            )
             action = "TASK_REQUEST_APPROVED"
             message = "Запрос подтвержден, задача создана"
         else:
@@ -770,6 +824,14 @@ def review_task_request(request_id: int, payload: TaskRequestDecisionPayload, re
                 WHERE id = ?
                 """,
                 (comment, user["id"], now_ts, now_ts, request_id),
+            )
+            _notify_user(
+                conn,
+                int(row["requester_id"]),
+                "task_request_rejected",
+                "Запрос на задачу отклонен",
+                f"Запрос «{row['title']}» отклонен: {comment}",
+                {"request_id": int(request_id)},
             )
             action = "TASK_REQUEST_REJECTED"
             message = "Запрос отклонен"

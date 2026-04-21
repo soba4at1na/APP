@@ -6,7 +6,7 @@ from app.core.auth import audit_log, current_user, extract_session_token, requir
 from app.core.automation import process_all_automations
 from app.core.crypto import token_hash
 from app.core.db import SESSION_COOKIE, db_conn
-from app.core.integrity import get_integrity_status, rebuild_integrity_baseline, run_integrity_check
+from app.core.integrity import get_integrity_history, get_integrity_status, rebuild_integrity_baseline, run_integrity_check
 from app.core.security import get_security_settings, update_security_settings
 from app.core.security_audit import generate_security_audit_report, get_latest_security_audit_report
 from app.core.security_monitor import security_monitor_summary
@@ -37,14 +37,22 @@ def patch_settings(payload: SecuritySettingsPayload, request: Request, user=Depe
         if int(raw["dlp_warn_score"]) >= int(raw["dlp_block_score"]):
             raise HTTPException(status_code=400, detail="Порог предупреждения DLP должен быть меньше порога блокировки")
 
+    force_all_requested = bool(raw.get("force_password_change_all") is True)
     normalized = {
         key: ("1" if value is True else "0" if value is False else str(value))
         for key, value in raw.items()
     }
+    if force_all_requested:
+        # Это одноразовое действие: после применения сбрасываем флаг обратно в 0.
+        normalized["force_password_change_all"] = "0"
     before = get_security_settings()
     settings = update_security_settings(normalized)
 
     with db_conn() as conn:
+        forced_users = 0
+        if force_all_requested:
+            updated = conn.execute("UPDATE users SET force_password_change = 1, updated_at = datetime('now') WHERE is_active = 1")
+            forced_users = int(updated.rowcount or 0)
         conn.execute(
             """
             INSERT INTO security_config_history (actor_user_id, changed_keys, before_json, after_json, created_at)
@@ -58,7 +66,12 @@ def patch_settings(payload: SecuritySettingsPayload, request: Request, user=Depe
             ),
         )
 
-    audit_log(user["id"], "SECURITY_SETTINGS_UPDATED", normalized, request.client.host if request.client else None)
+    audit_log(
+        user["id"],
+        "SECURITY_SETTINGS_UPDATED",
+        {**normalized, "force_password_change_users": forced_users if force_all_requested else 0},
+        request.client.host if request.client else None,
+    )
     return {"settings": settings}
 
 
@@ -100,6 +113,31 @@ def clear_attempts(request: Request, user=Depends(current_user)) -> dict:
     audit_log(user["id"], "SECURITY_ATTEMPTS_CLEARED", {}, request.client.host if request.client else None)
     process_all_automations()
     return {"message": "Попытки входа очищены"}
+
+
+@router.delete("/api/security/attempts/user/{user_id}")
+def clear_attempts_for_user(user_id: int, request: Request, user=Depends(current_user)) -> dict:
+    require_admin(user)
+    with db_conn() as conn:
+        user_row = conn.execute(
+            "SELECT id, username, full_name FROM users WHERE id = ?",
+            (int(user_id),),
+        ).fetchone()
+        if not user_row:
+            raise HTTPException(status_code=404, detail="Пользователь не найден")
+        deleted = conn.execute(
+            "DELETE FROM auth_attempts WHERE username = ?",
+            (user_row["username"],),
+        )
+        cleared = int(deleted.rowcount or 0)
+    audit_log(
+        user["id"],
+        "SECURITY_ATTEMPTS_CLEARED_USER",
+        {"target_user_id": int(user_row["id"]), "target_username": user_row["username"], "cleared": cleared},
+        request.client.host if request.client else None,
+    )
+    process_all_automations()
+    return {"message": "Попытки входа пользователя очищены", "cleared": cleared}
 
 
 @router.get("/api/security/sessions")
@@ -262,6 +300,12 @@ def integrity_status(user=Depends(current_user)) -> dict:
     require_admin(user)
     process_all_automations()
     return get_integrity_status(limit=120)
+
+
+@router.get("/api/security/integrity/history")
+def integrity_history(limit: int = Query(default=200, ge=10, le=1000), user=Depends(current_user)) -> dict:
+    require_admin(user)
+    return {"items": get_integrity_history(limit=limit)}
 
 
 @router.post("/api/security/integrity/check")

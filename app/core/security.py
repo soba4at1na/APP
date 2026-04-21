@@ -19,6 +19,7 @@ DEFAULT_SECURITY_SETTINGS: dict[str, str] = {
     "monitor_enforce_mode": "1",
     "dlp_warn_score": "40",
     "dlp_block_score": "80",
+    "force_password_change_all": "0",
 }
 
 

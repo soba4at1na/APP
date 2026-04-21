@@ -26,8 +26,11 @@ def now_utc() -> datetime:
 
 @contextmanager
 def db_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
@@ -390,6 +393,7 @@ def init_db() -> None:
         add_column_if_missing(conn, "users", "hire_date", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "users", "hire_position", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "users", "org_unit_id", "INTEGER")
+        add_column_if_missing(conn, "users", "force_password_change", "INTEGER NOT NULL DEFAULT 0")
         add_column_if_missing(conn, "documents", "storage_type", "TEXT NOT NULL DEFAULT 'link'")
         add_column_if_missing(conn, "documents", "file_path", "TEXT")
         add_column_if_missing(conn, "documents", "file_name", "TEXT")

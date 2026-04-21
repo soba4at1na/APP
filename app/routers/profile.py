@@ -5,14 +5,42 @@ from app.core.crypto import hash_password, verify_password
 from app.core.db import db_conn, now_utc
 from app.core.security import validate_password_policy
 from app.core.security_monitor import enforce_security_monitor
-from app.schemas import PasswordChangePayload, ProfilePayload, WallPostPayload
+from app.schemas import ForcePasswordChangePayload, PasswordChangePayload, ProfilePayload, WallPostPayload
 
 router = APIRouter(tags=["profile"])
 
 
 @router.get("/api/profile/me")
 def get_profile(user=Depends(current_user)) -> dict:
-    return {"profile": user_dict(user)}
+    with db_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                u.id,
+                u.username,
+                u.full_name,
+                u.role,
+                u.is_active,
+                u.position,
+                u.department,
+                u.org_unit_id,
+                ou.name AS org_unit_name,
+                (
+                    SELECT COUNT(*)
+                    FROM org_units ouh
+                    WHERE ouh.head_user_id = u.id
+                ) AS headed_units_count,
+                u.bio,
+                u.hire_date,
+                u.hire_position,
+                u.force_password_change
+            FROM users u
+            LEFT JOIN org_units ou ON ou.id = u.org_unit_id
+            WHERE u.id = ?
+            """,
+            (user["id"],),
+        ).fetchone()
+    return {"profile": user_dict(row or user)}
 
 
 @router.patch("/api/profile/me")
@@ -21,11 +49,12 @@ def update_profile(payload: ProfilePayload, request: Request, user=Depends(curre
         conn.execute(
             """
             UPDATE users
-            SET full_name = ?, updated_at = ?
+            SET full_name = ?, bio = ?, updated_at = ?
             WHERE id = ?
             """,
             (
                 payload.full_name.strip(),
+                payload.bio.strip(),
                 now_utc().isoformat(),
                 user["id"],
             ),
@@ -49,11 +78,30 @@ def change_password(payload: PasswordChangePayload, request: Request, user=Depen
         validate_password_policy(payload.new_password)
         pwd_hash, pwd_salt = hash_password(payload.new_password)
         conn.execute(
-            "UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?",
+            "UPDATE users SET password_hash = ?, password_salt = ?, force_password_change = 0, updated_at = ? WHERE id = ?",
             (pwd_hash, pwd_salt, now_utc().isoformat(), user["id"]),
         )
 
     audit_log(user["id"], "PASSWORD_CHANGED", {}, request.client.host if request.client else None)
+    return {"message": "Пароль обновлен"}
+
+
+@router.post("/api/profile/password/force")
+def force_change_password(payload: ForcePasswordChangePayload, request: Request, user=Depends(current_user)) -> dict:
+    if payload.new_password != payload.confirm_new_password:
+        raise HTTPException(status_code=400, detail="Подтверждение пароля не совпадает")
+    validate_password_policy(payload.new_password)
+    pwd_hash, pwd_salt = hash_password(payload.new_password)
+    with db_conn() as conn:
+        db_user = conn.execute("SELECT id, force_password_change FROM users WHERE id = ?", (user["id"],)).fetchone()
+        if not db_user:
+            raise HTTPException(status_code=404, detail="Пользователь не найден")
+        conn.execute(
+            "UPDATE users SET password_hash = ?, password_salt = ?, force_password_change = 0, updated_at = ? WHERE id = ?",
+            (pwd_hash, pwd_salt, now_utc().isoformat(), user["id"]),
+        )
+
+    audit_log(user["id"], "PASSWORD_CHANGED_FORCED", {}, request.client.host if request.client else None)
     return {"message": "Пароль обновлен"}
 
 
