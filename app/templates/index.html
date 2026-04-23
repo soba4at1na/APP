@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Корпоративный портал</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260420g" />
+  <link rel="stylesheet" href="/static/styles.css?v=20260421a" />
 </head>
 <body>
   <div id="login-screen" class="login-screen">
@@ -140,6 +140,7 @@
               <option value="high">Высокий</option>
             </select>
             </div>
+            <small id="task-assignee-load" class="hint"></small>
             <input id="task-due" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
             <button type="submit">Создать задачу</button>
           </form>
@@ -176,6 +177,7 @@
           <h2>Запросы на постановку задач</h2>
           <form id="task-request-form" class="form-col hidden max-500">
             <select id="task-request-target"></select>
+            <small id="task-request-target-load" class="hint"></small>
             <input id="task-request-title" placeholder="Название задачи" minlength="3" />
             <textarea id="task-request-description" placeholder="Описание задачи" minlength="5"></textarea>
             <div class="row">
@@ -198,6 +200,95 @@
             <button id="task-request-refresh" class="ghost" type="button">Обновить</button>
           </div>
           <div id="task-request-list" class="stack"></div>
+        </section>
+
+        <section id="view-reports" class="view card hidden">
+          <h2>Отчетность</h2>
+          <div class="row">
+            <button id="reports-refresh" class="ghost" type="button">Обновить отчетность</button>
+            <select id="reports-period">
+              <option value="week">Период: неделя</option>
+              <option value="month">Период: месяц</option>
+            </select>
+            <button id="reports-export-json" class="ghost" type="button">Скачать JSON</button>
+            <button id="reports-export-pdf" class="ghost" type="button">Печатная форма (PDF)</button>
+          </div>
+          <div id="reports-summary" class="stack"></div>
+          <div class="reports-grid">
+            <div id="reports-status" class="stack"></div>
+            <div id="reports-priority" class="stack"></div>
+            <div id="reports-departments" class="stack"></div>
+            <div id="reports-employees" class="stack"></div>
+            <div id="reports-trend" class="stack"></div>
+            <div id="reports-monthly" class="stack"></div>
+            <div id="reports-kanban" class="stack"></div>
+            <div id="reports-sla" class="stack"></div>
+            <div id="reports-planfact" class="stack"></div>
+            <div id="reports-capacity" class="stack"></div>
+            <div id="reports-goals" class="stack"></div>
+            <div id="reports-risks" class="stack"></div>
+          </div>
+          <div class="reports-grid reports-manage-grid">
+            <div class="task report-card">
+              <strong>Цели (OKR/KPI)</strong>
+              <form id="goal-form" class="form-col">
+                <input id="goal-title" placeholder="Название цели" minlength="3" />
+                <textarea id="goal-description" placeholder="Описание цели"></textarea>
+                <div class="row">
+                  <select id="goal-owner"></select>
+                  <select id="goal-status">
+                    <option value="active">Активна</option>
+                    <option value="on_hold">На паузе</option>
+                    <option value="completed">Завершена</option>
+                  </select>
+                </div>
+                <div class="row">
+                  <input id="goal-target" type="number" min="0" max="1000000" placeholder="Целевое значение" />
+                  <input id="goal-current" type="number" min="0" max="1000000" placeholder="Текущее значение" />
+                </div>
+                <div class="row">
+                  <input id="goal-period-start" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
+                  <input id="goal-period-end" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
+                </div>
+                <button id="goal-submit" type="submit">Создать цель</button>
+              </form>
+            </div>
+            <div class="task report-card">
+              <strong>Реестр рисков</strong>
+              <form id="risk-form" class="form-col">
+                <select id="risk-task"></select>
+                <input id="risk-title" placeholder="Название риска" minlength="3" />
+                <textarea id="risk-description" placeholder="Описание риска"></textarea>
+                <div class="row">
+                  <select id="risk-owner"></select>
+                  <select id="risk-status">
+                    <option value="open">Открыт</option>
+                    <option value="mitigated">Снижен</option>
+                    <option value="accepted">Принят</option>
+                    <option value="closed">Закрыт</option>
+                  </select>
+                </div>
+                <div class="row">
+                  <select id="risk-probability">
+                    <option value="1">Вероятность 1</option>
+                    <option value="2">Вероятность 2</option>
+                    <option value="3" selected>Вероятность 3</option>
+                    <option value="4">Вероятность 4</option>
+                    <option value="5">Вероятность 5</option>
+                  </select>
+                  <select id="risk-impact">
+                    <option value="1">Влияние 1</option>
+                    <option value="2">Влияние 2</option>
+                    <option value="3" selected>Влияние 3</option>
+                    <option value="4">Влияние 4</option>
+                    <option value="5">Влияние 5</option>
+                  </select>
+                </div>
+                <input id="risk-deadline" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
+                <button id="risk-submit" type="submit">Добавить риск</button>
+              </form>
+            </div>
+          </div>
         </section>
 
         <section id="view-docs" class="view card hidden">
@@ -376,9 +467,9 @@
               <option value="unread">Только непрочитанные</option>
             </select>
             <button id="notifications-view-refresh" type="button" class="ghost">Обновить</button>
+            <button id="notifications-view-mark-read" type="button" class="ghost hidden">Отметить все прочитанным</button>
           </div>
           <div id="notifications-view-list" class="stack"></div>
-          <button id="notifications-view-mark-read" type="button" class="ghost hidden">Отметить все прочитанным</button>
         </section>
       </section>
 
@@ -391,9 +482,9 @@
           <div class="row">
             <h3>Уведомления</h3>
             <button id="notifications-refresh" type="button" class="ghost">Обновить</button>
+            <button id="notifications-mark-read" type="button" class="ghost hidden">Отметить все прочитанным</button>
           </div>
           <div id="notifications-list" class="stack"></div>
-          <button id="notifications-mark-read" type="button" class="ghost hidden">Отметить все прочитанным</button>
         </div>
       </aside>
     </main>
@@ -449,8 +540,8 @@
     </div>
   </div>
 
-  <script src="/static/js/core.js?v=20260420g"></script>
-  <script src="/static/js/views.js?v=20260420g"></script>
-  <script src="/static/js/events.js?v=20260420g"></script>
+  <script src="/static/js/core.js?v=20260421d"></script>
+  <script src="/static/js/views.js?v=20260421d"></script>
+  <script src="/static/js/events.js?v=20260421d"></script>
 </body>
 </html>

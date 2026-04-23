@@ -500,8 +500,71 @@ a {
 #view-tasks .row > select,
 #view-task-requests .row > select,
 #view-audit .row > select,
-#view-security .row > label {
+#view-security .row > label,
+#view-reports .row > select {
   min-width: 200px;
+}
+
+.reports-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.reports-manage-grid {
+  margin-top: 10px;
+}
+.report-card {
+  min-height: 120px;
+}
+.report-grid-compact {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.report-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.report-kpi {
+  display: grid;
+  gap: 4px;
+  align-content: center;
+}
+.report-kpi strong {
+  font-size: 20px;
+  color: #1a395d;
+}
+.report-bar-line {
+  display: grid;
+  gap: 4px;
+}
+.report-bar-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.report-bar-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: #e4ecf6;
+  overflow: hidden;
+}
+.report-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.report-trend-line {
+  border: 1px solid #dce6f3;
+  border-radius: 8px;
+  background: #f8fbff;
+  padding: 8px 10px;
+  display: grid;
+  gap: 2px;
+}
+#view-reports form.form-col {
+  margin-top: 10px;
 }
 
 @media (max-width: 1120px) {
@@ -514,6 +577,15 @@ a {
   .left-menu { order: 2; }
   .right-col { grid-template-columns: 1fr; }
   .top-actions input { min-width: 150px; }
+  .reports-grid {
+    grid-template-columns: 1fr;
+  }
+  .report-grid-compact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .row > input,
   .row > select,
   .row > textarea,

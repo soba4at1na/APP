@@ -12,7 +12,7 @@ from app.core.db import init_db
 from app.core.integrity import ensure_integrity_baseline
 from app.core.security import ensure_security_settings_seeded
 from app.core.threat_intel import ensure_threat_feeds_initialized
-from app.routers import admin, auth, dashboard, documents, friends, meta, notifications, org, profile, security, tasks, wall
+from app.routers import admin, auth, dashboard, documents, friends, meta, notifications, org, profile, reports, security, tasks, wall
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 AUTOMATION_INTERVAL_SECONDS = 45
@@ -76,3 +76,4 @@ app.include_router(meta.router)
 app.include_router(friends.router)
 app.include_router(org.router)
 app.include_router(notifications.router)
+app.include_router(reports.router)

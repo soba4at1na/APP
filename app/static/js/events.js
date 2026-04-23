@@ -33,7 +33,7 @@ E.postForm.addEventListener('submit', async (e) => {
       return;
     }
     if (state.editingPostId) {
-      await api(`/api/wall/posts/${state.editingPostId}`, {
+      const response = await api(`/api/wall/posts/${state.editingPostId}`, {
         method: 'PATCH',
         body: JSON.stringify({
           title: E.postTitle.value,
@@ -41,9 +41,10 @@ E.postForm.addEventListener('submit', async (e) => {
           is_published: E.postPublished.checked,
         }),
       });
+      showSecurityMonitorFeedback(response, 'обновление поста');
       toast('Пост обновлен');
     } else {
-      await api('/api/wall/posts', {
+      const response = await api('/api/wall/posts', {
         method: 'POST',
         body: JSON.stringify({
           title: E.postTitle.value,
@@ -51,6 +52,7 @@ E.postForm.addEventListener('submit', async (e) => {
           is_published: E.postPublished.checked,
         }),
       });
+      showSecurityMonitorFeedback(response, 'публикация поста');
       toast('Пост добавлен');
     }
     resetPostEditor();
@@ -75,7 +77,7 @@ E.profilePostForm?.addEventListener('submit', async (e) => {
       return;
     }
     if (state.editingProfilePostId) {
-      await api(`/api/wall/posts/${state.editingProfilePostId}`, {
+      const response = await api(`/api/wall/posts/${state.editingProfilePostId}`, {
         method: 'PATCH',
         body: JSON.stringify({
           title,
@@ -83,15 +85,17 @@ E.profilePostForm?.addEventListener('submit', async (e) => {
           is_published: true,
         }),
       });
+      showSecurityMonitorFeedback(response, 'обновление личной записи');
       toast('Запись обновлена');
     } else {
-      await api('/api/profile/posts', {
+      const response = await api('/api/profile/posts', {
         method: 'POST',
         body: JSON.stringify({
           title,
           text,
         }),
       });
+      showSecurityMonitorFeedback(response, 'публикация личной записи');
       toast('Запись добавлена в личную ленту');
     }
     resetProfilePostEditor();
@@ -232,12 +236,20 @@ E.taskForm.addEventListener('submit', async (e) => {
     toast('Проверь дату: год должен быть 4 цифры в диапазоне 2000-2099', true);
     return;
   }
+  const assigneeId = Number(E.taskAssignee.value || 0);
+  const wl = state.taskWorkloadByUser[String(assigneeId)] || {};
+  const openTotal = Number(wl.open_total || 0);
+  const overdue = Number(wl.overdue_tasks || 0);
+  if (openTotal >= 8 || overdue > 0) {
+    const ok = confirm(`У сотрудника уже ${openTotal} открытых задач (просрочено: ${overdue}). Назначить еще одну задачу?`);
+    if (!ok) return;
+  }
   await api('/api/tasks', {
     method: 'POST',
     body: JSON.stringify({
       title: E.taskTitle.value,
       description: E.taskDescription.value,
-      assigned_to: Number(E.taskAssignee.value),
+      assigned_to: assigneeId,
       priority: E.taskPriority.value,
       due_date: E.taskDue.value ? new Date(E.taskDue.value).toISOString() : null,
     }),
@@ -253,6 +265,21 @@ E.taskRequestForm?.addEventListener('submit', async (e) => {
   if (!E.taskRequestTarget.value) {
     toast('Выберите сотрудника из списка подчиненных', true);
     return;
+  }
+  const selected = E.taskRequestTarget.selectedOptions?.[0];
+  let wl = {};
+  if (selected?.dataset?.workload) {
+    try {
+      wl = JSON.parse(selected.dataset.workload);
+    } catch {
+      wl = {};
+    }
+  }
+  const openTotal = Number(wl.open_total || 0);
+  const overdue = Number(wl.overdue_tasks || 0);
+  if (openTotal >= 8 || overdue > 0) {
+    const ok = confirm(`У сотрудника уже ${openTotal} открытых задач (просрочено: ${overdue}). Отправить заявку все равно?`);
+    if (!ok) return;
   }
   if (E.taskRequestDue.value && !isValidDueDateLocal(E.taskRequestDue.value)) {
     toast('Проверьте дату запроса: год должен быть 4 цифры в диапазоне 2000-2099', true);
@@ -279,6 +306,14 @@ E.taskDue?.addEventListener('input', () => {
   } else {
     E.taskDue.setCustomValidity('Некорректная дата');
   }
+});
+
+E.taskAssignee?.addEventListener('change', () => {
+  updateTaskAssigneeLoadHint();
+});
+
+E.taskRequestTarget?.addEventListener('change', () => {
+  updateTaskRequestTargetLoadHint();
 });
 
 E.docForm.addEventListener('submit', async (e) => {
@@ -605,6 +640,135 @@ E.taskRequestFilterStatus?.addEventListener('change', async () => {
 
 E.taskRequestRefresh?.addEventListener('click', async () => {
   await loadTaskRequests();
+});
+
+E.reportsRefresh?.addEventListener('click', async () => {
+  await loadReports();
+});
+
+E.reportsPeriod?.addEventListener('change', async () => {
+  state.reportsPeriod = E.reportsPeriod.value || 'week';
+  if (state.view === 'reports') await loadReports();
+});
+
+async function downloadReportsFile(format) {
+  const period = E.reportsPeriod?.value || state.reportsPeriod || 'week';
+  const token = getToken();
+  const res = await fetch(`/api/reports/management/export?format=${encodeURIComponent(format)}&period=${encodeURIComponent(period)}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data?.detail || 'Не удалось сформировать отчет');
+  }
+  if (format === 'pdf') {
+    const html = await res.text();
+    const win = window.open('', '_blank');
+    if (!win) {
+      throw new Error('Браузер заблокировал всплывающее окно');
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 250);
+    return;
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  a.download = `management_report_${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+E.reportsExportJson?.addEventListener('click', async () => {
+  try {
+    await downloadReportsFile('json');
+    toast('JSON-отчет сохранен');
+  } catch (err) {
+    toast(err.message || 'Ошибка выгрузки отчета', true);
+  }
+});
+
+E.reportsExportPdf?.addEventListener('click', async () => {
+  try {
+    await downloadReportsFile('pdf');
+    toast('Открыта печатная форма для сохранения в PDF');
+  } catch (err) {
+    toast(err.message || 'Ошибка подготовки печатной формы', true);
+  }
+});
+
+E.goalForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const title = (E.goalTitle?.value || '').trim();
+    if (!title) {
+      toast('Введите название цели', true);
+      return;
+    }
+    const ownerId = Number(E.goalOwner?.value || 0);
+    if (!ownerId) {
+      toast('Выберите владельца цели', true);
+      return;
+    }
+    await api('/api/reports/goals', {
+      method: 'POST',
+      body: JSON.stringify({
+        title,
+        description: (E.goalDescription?.value || '').trim(),
+        owner_user_id: ownerId,
+        status: E.goalStatus?.value || 'active',
+        target_value: Number(E.goalTarget?.value || 0),
+        current_value: Number(E.goalCurrent?.value || 0),
+        period_start: E.goalPeriodStart?.value || null,
+        period_end: E.goalPeriodEnd?.value || null,
+      }),
+    });
+    E.goalForm.reset();
+    toast('Цель создана');
+    await loadReports();
+  } catch (err) {
+    toast(err.message || 'Не удалось создать цель', true);
+  }
+});
+
+E.riskForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const title = (E.riskTitle?.value || '').trim();
+    const taskId = Number(E.riskTask?.value || 0);
+    const ownerId = Number(E.riskOwner?.value || 0);
+    if (!title || !taskId || !ownerId) {
+      toast('Заполните задачу, владельца и название риска', true);
+      return;
+    }
+    await api('/api/reports/risks', {
+      method: 'POST',
+      body: JSON.stringify({
+        task_id: taskId,
+        title,
+        description: (E.riskDescription?.value || '').trim(),
+        probability: Number(E.riskProbability?.value || 3),
+        impact: Number(E.riskImpact?.value || 3),
+        owner_user_id: ownerId,
+        response_deadline: E.riskDeadline?.value || null,
+        status: E.riskStatus?.value || 'open',
+      }),
+    });
+    E.riskForm.reset();
+    toast('Риск добавлен');
+    await loadReports();
+  } catch (err) {
+    toast(err.message || 'Не удалось добавить риск', true);
+  }
 });
 
 E.taskArchivedToggle?.addEventListener('click', async () => {

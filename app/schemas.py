@@ -146,3 +146,52 @@ class SecurityBduImportPayload(BaseModel):
 class SecurityFeedPreviewQuery(BaseModel):
     source: str = Field(min_length=2, max_length=40)
     limit: int = Field(default=30, ge=1, le=200)
+
+
+class GoalCreatePayload(BaseModel):
+    title: str = Field(min_length=3, max_length=180)
+    description: str = Field(default="", max_length=1200)
+    owner_user_id: int | None = None
+    department: str | None = Field(default=None, max_length=120)
+    target_value: int | None = Field(default=None, ge=0, le=1000000)
+    current_value: int | None = Field(default=None, ge=0, le=1000000)
+    period_start: str | None = None
+    period_end: str | None = None
+    status: str | None = Field(default=None, pattern="^(active|completed|on_hold)$")
+
+
+class GoalUpdatePayload(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=180)
+    description: str | None = Field(default=None, max_length=1200)
+    owner_user_id: int | None = None
+    department: str | None = Field(default=None, max_length=120)
+    target_value: int | None = Field(default=None, ge=0, le=1000000)
+    current_value: int | None = Field(default=None, ge=0, le=1000000)
+    period_start: str | None = None
+    period_end: str | None = None
+    status: str | None = Field(default=None, pattern="^(active|completed|on_hold)$")
+
+
+class GoalTaskLinkPayload(BaseModel):
+    task_id: int
+
+
+class TaskRiskCreatePayload(BaseModel):
+    task_id: int
+    title: str = Field(min_length=3, max_length=180)
+    description: str = Field(default="", max_length=1200)
+    probability: int = Field(ge=1, le=5)
+    impact: int = Field(ge=1, le=5)
+    owner_user_id: int | None = None
+    response_deadline: str | None = None
+    status: str | None = Field(default=None, pattern="^(open|mitigated|accepted|closed)$")
+
+
+class TaskRiskUpdatePayload(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=180)
+    description: str | None = Field(default=None, max_length=1200)
+    probability: int | None = Field(default=None, ge=1, le=5)
+    impact: int | None = Field(default=None, ge=1, le=5)
+    owner_user_id: int | None = None
+    response_deadline: str | None = None
+    status: str | None = Field(default=None, pattern="^(open|mitigated|accepted|closed)$")

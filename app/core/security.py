@@ -17,8 +17,8 @@ DEFAULT_SECURITY_SETTINGS: dict[str, str] = {
     "login_window_end_hour": "23",
     "single_session_per_user": "1",
     "monitor_enforce_mode": "1",
-    "dlp_warn_score": "40",
-    "dlp_block_score": "80",
+    "dlp_warn_score": "30",
+    "dlp_block_score": "70",
     "force_password_change_all": "0",
 }
 
@@ -38,6 +38,15 @@ def ensure_security_settings_seeded() -> None:
         row = conn.execute("SELECT value FROM security_settings WHERE key = 'login_window_start_hour'").fetchone()
         if row and str(row["value"]).strip() == "6":
             conn.execute("UPDATE security_settings SET value = '0', updated_at = datetime('now') WHERE key = 'login_window_start_hour'")
+        # Если остались старые стандартные DLP-пороги, ужесточаем до новых базовых значений.
+        warn_row = conn.execute("SELECT value FROM security_settings WHERE key = 'dlp_warn_score'").fetchone()
+        block_row = conn.execute("SELECT value FROM security_settings WHERE key = 'dlp_block_score'").fetchone()
+        if warn_row and block_row:
+            warn_value = str(warn_row["value"]).strip()
+            block_value = str(block_row["value"]).strip()
+            if warn_value == "40" and block_value == "80":
+                conn.execute("UPDATE security_settings SET value = '30', updated_at = datetime('now') WHERE key = 'dlp_warn_score'")
+                conn.execute("UPDATE security_settings SET value = '70', updated_at = datetime('now') WHERE key = 'dlp_block_score'")
 
 
 def get_security_settings() -> dict[str, str]:

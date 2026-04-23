@@ -506,7 +506,7 @@ async function loadProfile() {
   E.profileBio.value = data.profile.bio || '';
   state.profileBioInitial = (data.profile.bio || '').trim();
   E.profileRoleInfo.textContent = `Роль: ${roleLabel(data.profile.role)}`;
-  E.profileWorkInfo.textContent = `Подразделение: ${departmentLabel(data.profile.department || 'не указано')}`;
+  E.profileWorkInfo.textContent = `Должность: ${esc(data.profile.position || 'не указана')}`;
   const hireDateText = data.profile.hire_date ? formatDateOnly(`${data.profile.hire_date}T00:00:00`) : 'не указана';
   E.profileHr.textContent = `Кадровая: принят(а) ${hireDateText}`;
   const orgId = Number(data.profile.org_unit_id || 0);
@@ -532,9 +532,435 @@ async function loadStats() {
   E.stats.innerHTML = '';
   const div = document.createElement('div');
   div.className = 'task';
-  const left = state.user.role === 'admin' ? data.tasks_open : data.my_tasks ?? data.tasks_open;
+  const left = state.user.role === 'admin' ? data.tasks_open : (data.my_tasks_total ?? data.my_tasks ?? data.tasks_open);
   div.textContent = `Текущих задач осталось: ${left}`;
   E.stats.appendChild(div);
+}
+
+function reportBarCard(title, rows, labelFn, valueKey, color = '#2f5f93') {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = `<strong>${esc(title)}</strong>`;
+  const body = document.createElement('div');
+  body.className = 'stack';
+  const safeRows = (rows || []).filter((x) => Number(x?.[valueKey] || 0) > 0);
+  if (!safeRows.length) {
+    body.innerHTML = '<div class="hint">Нет данных.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  const max = Math.max(...safeRows.map((x) => Number(x[valueKey] || 0)), 1);
+  safeRows.forEach((row) => {
+    const line = document.createElement('div');
+    line.className = 'report-bar-line';
+    const v = Number(row[valueKey] || 0);
+    const pct = Math.max(4, Math.round((v / max) * 100));
+    line.innerHTML = `
+      <div class="report-bar-meta">
+        <small>${esc(labelFn(row))}</small>
+        <small>${v}</small>
+      </div>
+      <div class="report-bar-track"><div class="report-bar-fill" style="width:${pct}%;background:${esc(color)}"></div></div>
+    `;
+    body.appendChild(line);
+  });
+  card.appendChild(body);
+  return card;
+}
+
+function reportSummaryCards(summary) {
+  const wrap = document.createElement('div');
+  wrap.className = 'report-kpi-grid';
+  const items = [
+    ['Открытые задачи', Number(summary.open_tasks || 0)],
+    ['Просроченные', Number(summary.overdue_tasks || 0)],
+    ['На проверке', Number(summary.pending_review_tasks || 0)],
+    ['Создано за 7 дней', Number(summary.created_7d || 0)],
+    ['Закрыто за 7 дней', Number(summary.completed_7d || 0)],
+    ['Активные пользователи 7д', Number(summary.active_users_7d || 0)],
+    ['Инциденты ИБ 7д', Number(summary.security_incidents_7d || 0)],
+  ];
+  items.forEach(([label, value]) => {
+    const kpi = document.createElement('div');
+    kpi.className = 'task report-kpi';
+    kpi.innerHTML = `<small>${esc(String(label))}</small><strong>${Number(value)}</strong>`;
+    wrap.appendChild(kpi);
+  });
+  return wrap;
+}
+
+function reportTrendCard(rows) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Недельный тренд</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack';
+  if (!rows?.length) {
+    body.innerHTML = '<div class="hint">Недостаточно данных по неделям.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  rows.forEach((r) => {
+    const line = document.createElement('div');
+    line.className = 'report-trend-line';
+    line.innerHTML = `
+      <small>${esc(r.period || '')}</small>
+      <small>Просрочки: ${Number(r.overdue || 0)} • На проверке: ${Number(r.pending_review || 0)} • Инциденты: ${Number(r.security_incidents_7d || 0)}</small>
+    `;
+    body.appendChild(line);
+  });
+  card.appendChild(body);
+  return card;
+}
+
+function reportMonthlyCard(rows) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Помесячный тренд</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack';
+  if (!rows?.length) {
+    body.innerHTML = '<div class="hint">Недостаточно данных по месяцам.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  rows.forEach((r) => {
+    const line = document.createElement('div');
+    line.className = 'report-trend-line';
+    line.innerHTML = `
+      <small>${esc(r.month || '')}</small>
+      <small>Создано: ${Number(r.created || 0)} • Закрыто в месяц создания: ${Number(r.completed || 0)} • Просрочено (текущее): ${Number(r.overdue_open || 0)}</small>
+    `;
+    body.appendChild(line);
+  });
+  card.appendChild(body);
+  return card;
+}
+
+function reportKanbanCard(kanban) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Kanban и WIP-лимиты</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack';
+  const columns = Array.isArray(kanban?.columns) ? kanban.columns : [];
+  if (!columns.length) {
+    body.innerHTML = '<div class="hint">Нет данных по колонкам.</div>';
+    card.appendChild(body);
+    return card;
+  }
+
+  const columnsLine = document.createElement('div');
+  columnsLine.className = 'report-grid-compact';
+  columns.forEach((col) => {
+    const box = document.createElement('div');
+    box.className = 'task';
+    box.innerHTML = `<small>${esc(statusLabel(col.status || ''))}</small><strong>${Number(col.count || 0)}</strong>`;
+    columnsLine.appendChild(box);
+  });
+  body.appendChild(columnsLine);
+
+  const limitUser = Number(kanban?.wip_limits?.user || 0);
+  const limitDep = Number(kanban?.wip_limits?.department || 0);
+  const overloadedUsers = (kanban?.assignee_wip || []).filter((x) => x.overloaded).slice(0, 6);
+  const overloadedDeps = (kanban?.department_wip || []).filter((x) => x.overloaded).slice(0, 6);
+  const overload = document.createElement('div');
+  overload.className = 'task';
+  overload.innerHTML = `
+    <small>Лимиты: сотрудник ≤ ${limitUser || '-'}, отдел ≤ ${limitDep || '-'}</small>
+    <small>Перегруженные сотрудники: ${overloadedUsers.length ? overloadedUsers.map((u) => `${esc(u.full_name)} (${Number(u.open_tasks || 0)})`).join(', ') : 'нет'}</small>
+    <small>Перегруженные отделы: ${overloadedDeps.length ? overloadedDeps.map((d) => `${esc(d.department)} (${Number(d.open_tasks || 0)})`).join(', ') : 'нет'}</small>
+  `;
+  body.appendChild(overload);
+  card.appendChild(body);
+  return card;
+}
+
+function reportSlaCard(sla) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>SLA / MTTR / Lead / Cycle</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack';
+  body.innerHTML = `
+    <div class="task"><small>Просрочено (открытых): ${Number(sla?.overdue_open || 0)}</small></div>
+    <div class="task"><small>Дедлайн в ближайшие 24ч: ${Number(sla?.due_next_24h || 0)}</small></div>
+    <div class="task"><small>Lead time (90д), ч: ${Number(sla?.avg_lead_hours_90d || 0)}</small></div>
+    <div class="task"><small>Cycle time (90д), ч: ${Number(sla?.avg_cycle_hours_90d || 0)}</small></div>
+    <div class="task"><small>MTTR после доработки (90д), ч: ${Number(sla?.mttr_hours_90d || 0)}</small></div>
+  `;
+  card.appendChild(body);
+  return card;
+}
+
+function reportPlanFactCard(planFact) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>План-факт</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack';
+  body.innerHTML = `
+    <div class="task"><small>Период: ${esc(planFact?.period === 'month' ? 'месяц' : 'неделя')}</small></div>
+    <div class="task"><small>Создано: ${Number(planFact?.created || 0)} | Закрыто: ${Number(planFact?.completed || 0)} | Доработок: ${Number(planFact?.rework || 0)}</small></div>
+    <div class="task"><small>Completion rate: ${Number(planFact?.completion_rate || 0)}%</small></div>
+    <div class="task"><small>7 дней: создано ${Number(planFact?.weekly?.created || 0)}, закрыто ${Number(planFact?.weekly?.completed || 0)}, доработок ${Number(planFact?.weekly?.rework || 0)}</small></div>
+    <div class="task"><small>30 дней: создано ${Number(planFact?.monthly?.created || 0)}, закрыто ${Number(planFact?.monthly?.completed || 0)}, доработок ${Number(planFact?.monthly?.rework || 0)}</small></div>
+  `;
+  card.appendChild(body);
+  return card;
+}
+
+function reportCapacityCard(capacity) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Емкость сотрудников</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack';
+  const summary = capacity?.summary || {};
+  body.innerHTML = `
+    <div class="task"><small>Всего сотрудников в контуре: ${Number(summary.users_total || 0)}</small></div>
+    <div class="task"><small>Перегружено: ${Number(summary.overloaded_users || 0)}</small></div>
+  `;
+  const list = Array.isArray(capacity?.items) ? capacity.items.slice(0, 20) : [];
+  if (!list.length) {
+    body.innerHTML += '<div class="hint">Нет данных по емкости.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  list.forEach((it) => {
+    const row = document.createElement('div');
+    row.className = 'report-trend-line';
+    row.innerHTML = `
+      <small>${userLinkHtml(it.id, it.full_name, it.username)} • ${esc(it.department || 'Без отдела')}</small>
+      <small>Нагрузка ${Number(it.estimated_open_hours || 0)}ч / Емкость ${Number(it.capacity_hours_week || 0)}ч • Utilization ${Number(it.utilization || 0)} • Риск ${esc(it.risk || '-')}</small>
+    `;
+    bindProfileLinks(row);
+    body.appendChild(row);
+  });
+  card.appendChild(body);
+  return card;
+}
+
+function fillReportsManagementOptions(management) {
+  const users = Array.isArray(management?.options?.users) ? management.options.users : [];
+  const tasks = Array.isArray(management?.options?.tasks) ? management.options.tasks : [];
+
+  if (E.goalOwner) {
+    E.goalOwner.innerHTML = users.map((u) => `<option value="${Number(u.id)}">${esc(u.full_name)} (@${esc(u.username)})</option>`).join('');
+    if (state.user?.id && users.some((u) => Number(u.id) === Number(state.user.id))) {
+      E.goalOwner.value = String(state.user.id);
+    }
+  }
+  if (E.riskOwner) {
+    E.riskOwner.innerHTML = users.map((u) => `<option value="${Number(u.id)}">${esc(u.full_name)} (@${esc(u.username)})</option>`).join('');
+    if (state.user?.id && users.some((u) => Number(u.id) === Number(state.user.id))) {
+      E.riskOwner.value = String(state.user.id);
+    }
+  }
+  if (E.riskTask) {
+    E.riskTask.innerHTML = tasks.map((t) => `<option value="${Number(t.id)}">${esc(t.title)} • ${esc(t.assigned_name)} (@${esc(t.assigned_username)})</option>`).join('');
+  }
+}
+
+function reportGoalsCard(goals, management) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Цели и прогресс</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack';
+  const summary = goals?.summary || {};
+  body.innerHTML = `
+    <div class="task"><small>Всего: ${Number(summary.total || 0)} • Активных: ${Number(summary.active || 0)} • Завершенных: ${Number(summary.completed || 0)}</small></div>
+  `;
+
+  const items = Array.isArray(goals?.items) ? goals.items : [];
+  if (!items.length) {
+    body.innerHTML += '<div class="hint">Целей пока нет.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  const taskOptions = Array.isArray(management?.options?.tasks) ? management.options.tasks : [];
+  items.slice(0, 30).forEach((g) => {
+    const row = document.createElement('div');
+    row.className = 'task';
+    row.innerHTML = `
+      <strong>${esc(g.title)}</strong>
+      <div><small>Владелец: ${g.owner_user_id ? userLinkHtml(g.owner_user_id, g.owner_name || 'Пользователь', g.owner_username || '') : 'не назначен'} • Статус: ${esc(g.status)}</small></div>
+      <div><small>Прогресс: ${Number(g.progress_percent || 0)}% • Связанные задачи: ${Number(g.linked_done || 0)}/${Number(g.linked_tasks || 0)}</small></div>
+      <div class="row">
+        <select data-goal-status>
+          <option value="active" ${g.status === 'active' ? 'selected' : ''}>Активна</option>
+          <option value="on_hold" ${g.status === 'on_hold' ? 'selected' : ''}>На паузе</option>
+          <option value="completed" ${g.status === 'completed' ? 'selected' : ''}>Завершена</option>
+        </select>
+        <input data-goal-current type="number" min="0" max="1000000" value="${Number(g.current_value || 0)}" />
+        <button data-goal-save class="ghost" type="button">Сохранить</button>
+        <button data-goal-del class="ghost" type="button">Удалить</button>
+      </div>
+      <div class="row">
+        <select data-goal-task-link>
+          <option value="">Привязать задачу</option>
+          ${taskOptions.map((t) => `<option value="${Number(t.id)}">${esc(t.title)}</option>`).join('')}
+        </select>
+        <button data-goal-link class="ghost" type="button">Привязать</button>
+      </div>
+    `;
+    bindProfileLinks(row);
+    row.querySelector('[data-goal-save]')?.addEventListener('click', async () => {
+      const status = row.querySelector('[data-goal-status]')?.value || 'active';
+      const currentValue = Number(row.querySelector('[data-goal-current]')?.value || 0);
+      await api(`/api/reports/goals/${g.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, current_value: currentValue }),
+      });
+      toast('Цель обновлена');
+      await loadReports();
+    });
+    row.querySelector('[data-goal-del]')?.addEventListener('click', async () => {
+      if (!confirm('Удалить цель?')) return;
+      await api(`/api/reports/goals/${g.id}`, { method: 'DELETE' });
+      toast('Цель удалена');
+      await loadReports();
+    });
+    row.querySelector('[data-goal-link]')?.addEventListener('click', async () => {
+      const taskId = Number(row.querySelector('[data-goal-task-link]')?.value || 0);
+      if (!taskId) {
+        toast('Выберите задачу для привязки', true);
+        return;
+      }
+      await api(`/api/reports/goals/${g.id}/links`, {
+        method: 'POST',
+        body: JSON.stringify({ task_id: taskId }),
+      });
+      toast('Задача привязана к цели');
+      await loadReports();
+    });
+    body.appendChild(row);
+  });
+  card.appendChild(body);
+  return card;
+}
+
+function reportRisksCard(risks) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Реестр рисков</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack';
+  const summary = risks?.summary || {};
+  body.innerHTML = `
+    <div class="task"><small>Всего: ${Number(summary.total || 0)} • Открыто: ${Number(summary.open || 0)} • Высокий риск: ${Number(summary.high_open || 0)} • Срок ≤72ч: ${Number(summary.due_soon_72h || 0)}</small></div>
+  `;
+  const items = Array.isArray(risks?.items) ? risks.items : [];
+  if (!items.length) {
+    body.innerHTML += '<div class="hint">Риски не добавлены.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  items.slice(0, 40).forEach((r) => {
+    const row = document.createElement('div');
+    row.className = 'task';
+    row.innerHTML = `
+      <strong>${esc(r.title)}</strong>
+      <div><small>Задача: ${esc(r.task_title || '-')} | Score: ${Number(r.risk_score || 0)} (${Number(r.probability || 0)}x${Number(r.impact || 0)})</small></div>
+      <div><small>Владелец: ${r.owner_user_id ? userLinkHtml(r.owner_user_id, r.owner_name || 'Пользователь', r.owner_username || '') : 'не назначен'} | Дедлайн реакции: ${r.response_deadline ? esc(formatDateTime(r.response_deadline)) : '-'}</small></div>
+      <div class="row">
+        <select data-risk-status>
+          <option value="open" ${r.status === 'open' ? 'selected' : ''}>Открыт</option>
+          <option value="mitigated" ${r.status === 'mitigated' ? 'selected' : ''}>Снижен</option>
+          <option value="accepted" ${r.status === 'accepted' ? 'selected' : ''}>Принят</option>
+          <option value="closed" ${r.status === 'closed' ? 'selected' : ''}>Закрыт</option>
+        </select>
+        <button data-risk-save class="ghost" type="button">Сохранить</button>
+        <button data-risk-del class="ghost" type="button">Удалить</button>
+      </div>
+    `;
+    bindProfileLinks(row);
+    row.querySelector('[data-risk-save]')?.addEventListener('click', async () => {
+      const status = row.querySelector('[data-risk-status]')?.value || 'open';
+      await api(`/api/reports/risks/${r.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      toast('Риск обновлен');
+      await loadReports();
+    });
+    row.querySelector('[data-risk-del]')?.addEventListener('click', async () => {
+      if (!confirm('Удалить риск?')) return;
+      await api(`/api/reports/risks/${r.id}`, { method: 'DELETE' });
+      toast('Риск удален');
+      await loadReports();
+    });
+    body.appendChild(row);
+  });
+  card.appendChild(body);
+  return card;
+}
+
+async function loadReports() {
+  if (E.reportsPeriod && state.reportsPeriod) E.reportsPeriod.value = state.reportsPeriod;
+  const period = E.reportsPeriod?.value || state.reportsPeriod || 'week';
+  state.reportsPeriod = period;
+  const [data, management] = await Promise.all([
+    api('/api/reports/overview'),
+    api(`/api/reports/management?period=${encodeURIComponent(period)}`),
+  ]);
+  state.reportsData = data;
+  state.reportsManagementData = management;
+
+  E.reportsSummary.innerHTML = '';
+  E.reportsStatus.innerHTML = '';
+  E.reportsPriority.innerHTML = '';
+  E.reportsDepartments.innerHTML = '';
+  E.reportsEmployees.innerHTML = '';
+  E.reportsTrend.innerHTML = '';
+  E.reportsMonthly.innerHTML = '';
+  E.reportsKanban.innerHTML = '';
+  E.reportsSla.innerHTML = '';
+  E.reportsPlanFact.innerHTML = '';
+  E.reportsCapacity.innerHTML = '';
+  E.reportsGoals.innerHTML = '';
+  E.reportsRisks.innerHTML = '';
+
+  E.reportsSummary.appendChild(reportSummaryCards(data.summary || {}));
+  E.reportsStatus.appendChild(reportBarCard(
+    'Распределение задач по статусам',
+    data.status_breakdown || [],
+    (r) => statusLabel(r.status),
+    'count',
+    '#2f5f93',
+  ));
+  E.reportsPriority.appendChild(reportBarCard(
+    'Распределение открытых задач по приоритетам',
+    data.priority_breakdown || [],
+    (r) => priorityLabel(r.priority),
+    'count',
+    '#d06a2d',
+  ));
+  E.reportsDepartments.appendChild(reportBarCard(
+    'Загрузка отделов (открытые задачи)',
+    data.department_workload || [],
+    (r) => r.department || 'Без отдела',
+    'open_tasks',
+    '#316a4a',
+  ));
+  E.reportsEmployees.appendChild(reportBarCard(
+    'Топ сотрудников по загрузке',
+    data.top_employees || [],
+    (r) => `${r.full_name || ''} (@${r.username || ''})`,
+    'open_tasks',
+    '#7a4f9e',
+  ));
+  E.reportsTrend.appendChild(reportTrendCard(data.weekly_trend || []));
+  E.reportsMonthly.appendChild(reportMonthlyCard(data.monthly_trend || []));
+
+  E.reportsKanban.appendChild(reportKanbanCard(management.kanban || {}));
+  E.reportsSla.appendChild(reportSlaCard(management.sla || {}));
+  E.reportsPlanFact.appendChild(reportPlanFactCard(management.plan_fact || {}));
+  E.reportsCapacity.appendChild(reportCapacityCard(management.capacity || {}));
+  E.reportsGoals.appendChild(reportGoalsCard(management.goals || {}, management || {}));
+  E.reportsRisks.appendChild(reportRisksCard(management.risks || {}));
+  fillReportsManagementOptions(management || {});
 }
 
 function notificationNode(item) {
@@ -621,6 +1047,89 @@ async function loadTaskHistory(taskId) {
   return items;
 }
 
+function workloadText(w) {
+  if (!w) return 'Нет данных по загрузке';
+  const active = Number(w.active_tasks || 0);
+  const pending = Number(w.pending_review_tasks || 0);
+  const overdue = Number(w.overdue_tasks || 0);
+  return `Активных: ${active}, на проверке: ${pending}, просрочено: ${overdue}`;
+}
+
+function applyTaskAssigneeOptionLabels() {
+  if (!E.taskAssignee) return;
+  Array.from(E.taskAssignee.options || []).forEach((opt) => {
+    const uid = Number(opt.value || 0);
+    const baseUser = state.users.find((u) => Number(u.id) === uid);
+    if (!baseUser) return;
+    const wl = state.taskWorkloadByUser[String(uid)] || {};
+    opt.textContent = `${baseUser.full_name} (@${baseUser.username}) — ${workloadText(wl)}`;
+  });
+}
+
+function updateTaskAssigneeLoadHint() {
+  if (!E.taskAssigneeLoad || !E.taskAssignee) return;
+  const uid = Number(E.taskAssignee.value || 0);
+  if (!uid) {
+    E.taskAssigneeLoad.textContent = '';
+    return;
+  }
+  const wl = state.taskWorkloadByUser[String(uid)] || {};
+  E.taskAssigneeLoad.textContent = `Текущая загрузка выбранного сотрудника: ${workloadText(wl)}`;
+}
+
+function updateTaskRequestTargetLoadHint() {
+  if (!E.taskRequestTargetLoad || !E.taskRequestTarget) return;
+  const selected = E.taskRequestTarget.selectedOptions?.[0];
+  if (!selected) {
+    E.taskRequestTargetLoad.textContent = '';
+    return;
+  }
+  let wl = {};
+  if (selected.dataset.workload) {
+    try {
+      wl = JSON.parse(selected.dataset.workload);
+    } catch {
+      wl = {};
+    }
+  }
+  E.taskRequestTargetLoad.textContent = `Текущая загрузка подчиненного: ${workloadText(wl)}`;
+}
+
+function renderTaskWorkloadPanel() {
+  if (!E.taskWorkloadPanel) return;
+  E.taskWorkloadPanel.innerHTML = '';
+  const canSee = state.user?.role === 'admin' || state.user?.is_org_head;
+  if (!canSee) return;
+  const deps = Array.isArray(state.taskDepartmentsLoad) ? state.taskDepartmentsLoad : [];
+  if (!deps.length) return;
+  const block = document.createElement('div');
+  block.className = 'task';
+  const rows = deps
+    .slice(0, 8)
+    .map((d) => {
+      const dep = esc(String(d.department || 'Без отдела'));
+      return `${dep}: активных ${Number(d.active_tasks || 0)}, просрочено ${Number(d.overdue_tasks || 0)}, создано за 7д ${Number(d.created_7d || 0)}, закрыто за 7д ${Number(d.completed_7d || 0)}`;
+    })
+    .join(' | ');
+  block.innerHTML = `<strong>Загруженность отделов (7 дней)</strong><div><small>${rows}</small></div>`;
+  E.taskWorkloadPanel.appendChild(block);
+}
+
+async function refreshTaskWorkloadContext() {
+  try {
+    const data = await api('/api/tasks/workload');
+    const workloadByUser = {};
+    (data.items || []).forEach((item) => {
+      workloadByUser[String(item.id)] = item.workload || {};
+    });
+    state.taskWorkloadByUser = workloadByUser;
+    state.taskDepartmentsLoad = data.departments || [];
+  } catch {
+    state.taskWorkloadByUser = {};
+    state.taskDepartmentsLoad = [];
+  }
+}
+
 function taskNode(t) {
   const div = document.createElement('div');
   div.className = 'task';
@@ -665,9 +1174,10 @@ function taskNode(t) {
     <div>${esc(t.description)}</div>
     <small>Исполнитель: ${userLinkHtml(t.assigned_to, t.assigned_name)} | Приоритет: ${priorityLabel(t.priority)} | Статус: ${statusLabel(t.status)}</small>
     <div><small>Поставил задачу: ${userLinkHtml(t.creator_id, t.creator_name)}</small></div>
+    <div><small>Проверяющий: ${userLinkHtml(t.acceptor_id, t.acceptor_name)}</small></div>
     ${reviewerLine}
     ${t.executor_comment ? `<div><small>Отчет исполнителя: ${esc(t.executor_comment)}</small></div>` : ''}
-    ${t.review_comment ? `<div><small>Комментарий администратора: ${esc(t.review_comment)}</small></div>` : ''}
+    ${t.review_comment ? `<div><small>Комментарий проверяющего: ${esc(t.review_comment)}</small></div>` : ''}
     <div class="row">
       ${employeeControls}
       ${adminControls}
@@ -720,7 +1230,7 @@ function taskNode(t) {
   div.querySelector('[data-approve]')?.addEventListener('click', async () => {
     await api(`/api/tasks/${t.id}/review`, {
       method: 'POST',
-      body: JSON.stringify({ approve: true, comment: 'Подтверждено администратором' }),
+      body: JSON.stringify({ approve: true, comment: 'Подтверждено проверяющим' }),
     });
     await loadTasks();
     await loadStats();
@@ -764,6 +1274,10 @@ function taskNode(t) {
 }
 
 async function loadTasks() {
+  await refreshTaskWorkloadContext();
+  applyTaskAssigneeOptionLabels();
+  updateTaskAssigneeLoadHint();
+  renderTaskWorkloadPanel();
   const params = new URLSearchParams();
   if (state.taskFilterUser) params.set('assigned_to', state.taskFilterUser);
   if (state.taskFilterStatus) params.set('status', state.taskFilterStatus);
@@ -842,6 +1356,7 @@ async function loadTaskRequests() {
 
   if (state.user.role === 'admin') {
     E.taskRequestForm.classList.add('hidden');
+    if (E.taskRequestTargetLoad) E.taskRequestTargetLoad.textContent = '';
   } else {
     const manageable = await api('/api/tasks/manageable-users');
     if (!manageable.is_org_head) {
@@ -853,7 +1368,9 @@ async function loadTaskRequests() {
       items.forEach((u) => {
         const option = document.createElement('option');
         option.value = u.id;
-        option.textContent = `${u.full_name} (@${u.username})`;
+        const wl = u.workload || {};
+        option.textContent = `${u.full_name} (@${u.username}) — ${workloadText(wl)}`;
+        option.dataset.workload = JSON.stringify(wl);
         E.taskRequestTarget.appendChild(option);
       });
       if (!items.length) {
@@ -861,7 +1378,9 @@ async function loadTaskRequests() {
         option.value = '';
         option.textContent = 'Нет доступных подчиненных';
         E.taskRequestTarget.appendChild(option);
+        E.taskRequestTargetLoad.textContent = '';
       }
+      updateTaskRequestTargetLoadHint();
     }
   }
 
@@ -1060,9 +1579,11 @@ async function loadUsers() {
   state.users.filter((u) => u.is_active).forEach((u) => {
     const opt = document.createElement('option');
     opt.value = u.id;
-    opt.textContent = `${u.full_name} (@${u.username})`;
+    const wl = state.taskWorkloadByUser[String(u.id)] || {};
+    opt.textContent = `${u.full_name} (@${u.username}) — ${workloadText(wl)}`;
     E.taskAssignee.appendChild(opt);
   });
+  updateTaskAssigneeLoadHint();
 }
 
 async function loadAudit() {
@@ -1367,8 +1888,8 @@ async function loadSecurity() {
     E.secBlockMinutes.value = Number(s.block_minutes || 15);
     E.secLoginWindowStart.value = Number(s.login_window_start_hour || 0);
     E.secLoginWindowEnd.value = Number(s.login_window_end_hour || 23);
-    E.secDlpWarn.value = Number(s.dlp_warn_score || 40);
-    E.secDlpBlock.value = Number(s.dlp_block_score || 80);
+    E.secDlpWarn.value = Number(s.dlp_warn_score || 30);
+    E.secDlpBlock.value = Number(s.dlp_block_score || 70);
     E.secRequireUpper.checked = s.password_require_upper === '1';
     if (E.secForcePassAll) E.secForcePassAll.checked = false;
     E.secRequireDigit.checked = s.password_require_digit === '1';
@@ -1693,7 +2214,7 @@ async function refreshNavBadges() {
     let taskRequestCount = 0;
     let notificationsCount = 0;
     const stats = await api('/api/dashboard/stats');
-    taskCount = Number(state.user.role === 'admin' ? stats.tasks_open : (stats.my_tasks ?? stats.tasks_open ?? 0));
+    taskCount = Number(state.user.role === 'admin' ? stats.tasks_open : (stats.my_tasks_total ?? stats.my_tasks ?? stats.tasks_open ?? 0));
     const incomingRes = await api('/api/friends/requests/incoming');
     friendCount = (incomingRes.items || []).length;
     const notificationsRes = await api('/api/notifications?unread_only=true');
@@ -1724,6 +2245,7 @@ async function runLiveUpdatesTick() {
       await loadStats();
     }
     if (state.view === 'task-requests') await loadTaskRequests();
+    if (state.view === 'reports') await loadReports();
     if (state.view === 'notifications') await loadNotificationsPage();
   } catch {
     // Ignore transient polling errors.
@@ -1875,19 +2397,12 @@ async function bootstrap() {
     await loadStats();
     await loadNotifications();
     if (state.user.role === 'admin') await loadUsers();
+    bindBrowserHistory();
     resetPostEditor();
     resetProfilePostEditor();
-    const preferred = getLastView();
-    const allowedViews = new Set();
-    navItems().forEach((item) => {
-      if (item.children?.length) {
-        item.children.forEach((child) => allowedViews.add(child.id));
-      } else {
-        allowedViews.add(item.id);
-      }
-    });
-    const targetView = allowedViews.has(preferred) ? preferred : 'wall';
-    await setView(targetView);
+    const preferred = currentHashView() || getLastView();
+    const targetView = normalizeTargetView(preferred, 'wall');
+    await setView(targetView, { history: 'replace' });
     startLiveUpdates();
     startInactivityWatch();
   } catch {

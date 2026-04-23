@@ -137,6 +137,7 @@ def init_db() -> None:
                 description TEXT NOT NULL,
                 assigned_to INTEGER NOT NULL,
                 created_by INTEGER NOT NULL,
+                acceptor_user_id INTEGER,
                 priority TEXT NOT NULL CHECK(priority IN ('low','medium','high')),
                 status TEXT NOT NULL CHECK(status IN ('new','in_progress','pending_review','done','archived','rework','overdue')),
                 executor_comment TEXT,
@@ -150,6 +151,7 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (assigned_to) REFERENCES users(id) ON DELETE CASCADE,
                 FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY (acceptor_user_id) REFERENCES users(id) ON DELETE SET NULL,
                 FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
             );
 
@@ -245,6 +247,55 @@ def init_db() -> None:
                 report_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS project_goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                owner_user_id INTEGER,
+                department TEXT,
+                target_value INTEGER NOT NULL DEFAULT 0,
+                current_value INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','on_hold')),
+                period_start TEXT,
+                period_end TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS goal_task_links (
+                goal_id INTEGER NOT NULL,
+                task_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (goal_id, task_id),
+                FOREIGN KEY (goal_id) REFERENCES project_goals(id) ON DELETE CASCADE,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_goal_task_links_task
+            ON goal_task_links(task_id);
+
+            CREATE TABLE IF NOT EXISTS task_risks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                probability INTEGER NOT NULL CHECK(probability >= 1 AND probability <= 5),
+                impact INTEGER NOT NULL CHECK(impact >= 1 AND impact <= 5),
+                owner_user_id INTEGER,
+                response_deadline TEXT,
+                status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','mitigated','accepted','closed')),
+                created_by INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+                FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE SET NULL,
+                FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_task_risks_status
+            ON task_risks(status, updated_at DESC);
 
             CREATE TABLE IF NOT EXISTS automation_state (
                 key TEXT PRIMARY KEY,
@@ -402,6 +453,7 @@ def init_db() -> None:
         add_column_if_missing(conn, "tasks", "executor_comment", "TEXT")
         add_column_if_missing(conn, "tasks", "deadline_reminded_at", "TEXT")
         add_column_if_missing(conn, "tasks", "sla_escalated_at", "TEXT")
+        add_column_if_missing(conn, "tasks", "acceptor_user_id", "INTEGER")
         add_column_if_missing(conn, "sessions", "device_id", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "sessions", "ip_address", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "sessions", "user_agent", "TEXT DEFAULT ''")
@@ -412,6 +464,36 @@ def init_db() -> None:
             WHERE status = 'pending_review'
               AND COALESCE(TRIM(executor_comment), '') = ''
               AND COALESCE(TRIM(review_comment), '') <> ''
+            """
+        )
+        conn.execute(
+            """
+            UPDATE tasks
+            SET acceptor_user_id = created_by
+            WHERE acceptor_user_id IS NULL
+            """
+        )
+        conn.execute(
+            """
+            UPDATE tasks
+            SET acceptor_user_id = (
+                SELECT tr.requester_id
+                FROM task_history th
+                JOIN task_requests tr
+                  ON tr.id = CAST(json_extract(th.metadata, '$.task_request_id') AS INTEGER)
+                WHERE th.task_id = tasks.id
+                  AND th.event_type = 'created'
+                  AND json_extract(th.metadata, '$.source') = 'task_request'
+                ORDER BY th.id DESC
+                LIMIT 1
+            )
+            WHERE EXISTS (
+                SELECT 1
+                FROM task_history th
+                WHERE th.task_id = tasks.id
+                  AND th.event_type = 'created'
+                  AND json_extract(th.metadata, '$.source') = 'task_request'
+            )
             """
         )
 
@@ -469,6 +551,7 @@ def init_db() -> None:
                     description TEXT NOT NULL,
                     assigned_to INTEGER NOT NULL,
                     created_by INTEGER NOT NULL,
+                    acceptor_user_id INTEGER,
                     priority TEXT NOT NULL CHECK(priority IN ('low','medium','high')),
                     status TEXT NOT NULL CHECK(status IN ('new','in_progress','pending_review','done','archived','rework','overdue')),
                     executor_comment TEXT,
@@ -482,6 +565,7 @@ def init_db() -> None:
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY (assigned_to) REFERENCES users(id) ON DELETE CASCADE,
                     FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY (acceptor_user_id) REFERENCES users(id) ON DELETE SET NULL,
                     FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
                 );
                 """
@@ -494,6 +578,7 @@ def init_db() -> None:
             reviewed_at_expr = "reviewed_at" if "reviewed_at" in old_cols else "NULL"
             review_comment_expr = "review_comment" if "review_comment" in old_cols else "''"
             executor_comment_expr = "COALESCE(executor_comment, '')" if "executor_comment" in old_cols else "''"
+            acceptor_expr = "COALESCE(acceptor_user_id, created_by)" if "acceptor_user_id" in old_cols else "created_by"
             due_date_expr = "due_date" if "due_date" in old_cols else "NULL"
             created_at_expr = "created_at" if "created_at" in old_cols else f"'{now_utc().isoformat()}'"
             updated_at_expr = "updated_at" if "updated_at" in old_cols else f"'{now_utc().isoformat()}'"
@@ -505,6 +590,7 @@ def init_db() -> None:
                     description,
                     assigned_to,
                     created_by,
+                    acceptor_user_id,
                     priority,
                     status,
                     executor_comment,
@@ -523,6 +609,7 @@ def init_db() -> None:
                     description,
                     assigned_to,
                     created_by,
+                    {acceptor_expr},
                     priority,
                     {status_expr},
                     {executor_comment_expr},
@@ -704,8 +791,8 @@ def init_db() -> None:
             ts = now_utc().isoformat()
             conn.execute(
                 """
-                INSERT INTO tasks (title, description, assigned_to, created_by, priority, status, due_date, created_at, updated_at)
-                VALUES (?, ?, 2, 1, 'medium', 'new', ?, ?, ?)
+                INSERT INTO tasks (title, description, assigned_to, created_by, acceptor_user_id, priority, status, due_date, created_at, updated_at)
+                VALUES (?, ?, 2, 1, 1, 'medium', 'new', ?, ?, ?)
                 """,
                 ("Заполнить профиль", "Добавить актуальные данные сотрудника в личном кабинете.", ts, ts, ts),
             )
@@ -766,6 +853,22 @@ def init_db() -> None:
             parent = conn.execute("SELECT id FROM org_units WHERE name = ?", (parent_name,)).fetchone()
             if parent:
                 conn.execute("UPDATE org_units SET parent_id = ?, updated_at = ? WHERE name = ?", (parent["id"], ts, name))
+
+        # Синхронизация: каждый отдел должен иметь подразделение с тем же названием,
+        # чтобы новый отдел появлялся в выпадающем списке org_unit при создании сотрудника.
+        dir_unit = conn.execute("SELECT id FROM org_units WHERE name = 'Дирекция'").fetchone()
+        dep_rows = conn.execute("SELECT name FROM departments ORDER BY name COLLATE NOCASE").fetchall()
+        for dep_row in dep_rows:
+            dep_name = str(dep_row["name"] or "").strip()
+            if not dep_name:
+                continue
+            exists_unit = conn.execute("SELECT 1 FROM org_units WHERE name = ? LIMIT 1", (dep_name,)).fetchone()
+            if exists_unit:
+                continue
+            conn.execute(
+                "INSERT INTO org_units (name, parent_id, head_user_id, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)",
+                (dep_name, int(dir_unit["id"]) if dir_unit else None, ts, ts),
+            )
 
         unit_by_department = {
             "Разработка": "Отдел разработки",
@@ -1204,15 +1307,16 @@ def init_db() -> None:
             conn.execute(
                 """
                 INSERT INTO tasks (
-                    title, description, assigned_to, created_by, priority, status,
+                    title, description, assigned_to, created_by, acceptor_user_id, priority, status,
                     executor_comment, review_comment, reviewed_by, reviewed_at, due_date, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     title,
                     description,
                     assigned_to,
+                    created_by,
                     created_by,
                     priority,
                     status,
@@ -1350,6 +1454,279 @@ def init_db() -> None:
         ]
         for task in tasks_seed:
             ensure_task(*task)
+
+        history_tasks_seeded = conn.execute(
+            "SELECT value FROM automation_state WHERE key = 'demo_history_tasks_v1'"
+        ).fetchone()
+        if not history_tasks_seeded:
+            historical_assignees = [
+                "employee",
+                "demo_engineer",
+                "demo_dev",
+                "demo_support",
+                "demo_analyst",
+                "demo_fin",
+                "demo_hr",
+                "demo_junior",
+            ]
+            historical_creators = ["admin", "demo_lead", "demo_hr", "demo_analyst"]
+            status_cycle = ["archived", "archived", "in_progress", "new", "rework", "pending_review", "overdue"]
+            priority_cycle = ["low", "medium", "high", "medium"]
+
+            for week in range(2, 27):
+                for idx in range(3):
+                    assigned_username = historical_assignees[(week + idx) % len(historical_assignees)]
+                    creator_username = historical_creators[(week + idx) % len(historical_creators)]
+                    status = status_cycle[(week + idx) % len(status_cycle)]
+                    priority = priority_cycle[(week + idx) % len(priority_cycle)]
+                    created_minutes_ago = week * 7 * 24 * 60 + idx * 180
+                    due_in_days = -(week * 7 - (idx + 2))
+                    title = f"Историческая задача W{week:02d}-{idx + 1}"
+                    description = (
+                        f"Ретро-данные для аналитики: неделя {week}, слот {idx + 1}. "
+                        "Используется для сравнения динамики по неделям и месяцам."
+                    )
+
+                    review_comment = ""
+                    reviewed_by_username: str | None = None
+                    executor_comment = ""
+                    if status == "archived":
+                        review_comment = "Подтверждено проверяющим"
+                        reviewed_by_username = "admin"
+                        executor_comment = "Работа завершена и передана на проверку."
+                    elif status == "rework":
+                        review_comment = "Возврат на доработку: требуется уточнение данных."
+                        reviewed_by_username = "admin"
+                        executor_comment = "Отправлено на проверку, требуется корректировка."
+                    elif status == "pending_review":
+                        executor_comment = "Исполнено, ожидаю решения проверяющего."
+                    elif status == "in_progress":
+                        executor_comment = "В процессе выполнения."
+
+                    ensure_task(
+                        title,
+                        description,
+                        assigned_username,
+                        creator_username,
+                        priority,
+                        status,
+                        due_in_days,
+                        created_minutes_ago,
+                        review_comment,
+                        reviewed_by_username,
+                        executor_comment,
+                    )
+
+            conn.execute(
+                """
+                INSERT INTO automation_state (key, value, updated_at)
+                VALUES ('demo_history_tasks_v1', '1', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (now_utc().isoformat(),),
+            )
+
+        weekly_reports_seeded = conn.execute(
+            "SELECT value FROM automation_state WHERE key = 'demo_weekly_reports_seed_v1'"
+        ).fetchone()
+        if not weekly_reports_seeded:
+            department_names = [
+                "ИТ",
+                "Разработка",
+                "Аналитика",
+                "Поддержка",
+                "Администрация",
+                "Информационная безопасность",
+            ]
+            for week in range(2, 22):
+                ref_dt = now_ts - timedelta(days=7 * week)
+                iso = ref_dt.isocalendar()
+                period_key = f"{iso.year}-W{iso.week:02d}"
+                exists = conn.execute(
+                    "SELECT 1 FROM weekly_reports WHERE period_key = ? LIMIT 1",
+                    (period_key,),
+                ).fetchone()
+                if exists:
+                    continue
+                base = 7 + (week % 5)
+                report = {
+                    "period": period_key,
+                    "generated_at": (ref_dt + timedelta(days=7, hours=9)).isoformat(),
+                    "overdue": int(max(1, base - 2 + (week % 3))),
+                    "pending_review": int(max(1, base - 3 + ((week + 1) % 4))),
+                    "security_incidents_7d": int(week % 3),
+                    "active_users_7d": int(8 + (week % 5)),
+                    "department_load": [
+                        {
+                            "department": dep,
+                            "open_tasks": int(max(1, base + ((idx * 2 + week) % 6) - 2)),
+                        }
+                        for idx, dep in enumerate(department_names)
+                    ],
+                    "department_weekly": [
+                        {
+                            "department": dep,
+                            "created_7d": int(base + ((idx + week) % 4)),
+                            "completed_7d": int(max(1, base - 2 + ((idx + week) % 3))),
+                            "returned_rework_7d": int((idx + week) % 3),
+                            "overdue_open": int(max(0, (base // 2) - 2 + ((idx + week) % 2))),
+                        }
+                        for idx, dep in enumerate(department_names)
+                    ],
+                }
+                created_at = (ref_dt + timedelta(days=7, hours=9)).isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO weekly_reports (period_key, report_json, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (period_key, json.dumps(report, ensure_ascii=False), created_at),
+                )
+            conn.execute(
+                """
+                INSERT INTO automation_state (key, value, updated_at)
+                VALUES ('demo_weekly_reports_seed_v1', '1', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (now_utc().isoformat(),),
+            )
+
+        history_tasks_seeded_v2 = conn.execute(
+            "SELECT value FROM automation_state WHERE key = 'demo_history_tasks_v2'"
+        ).fetchone()
+        if not history_tasks_seeded_v2:
+            historical_assignees = [
+                "employee",
+                "demo_engineer",
+                "demo_dev",
+                "demo_support",
+                "demo_analyst",
+                "demo_fin",
+                "demo_hr",
+                "demo_junior",
+            ]
+            historical_creators = ["admin", "demo_lead", "demo_hr", "demo_analyst"]
+            status_cycle = ["archived", "archived", "archived", "rework", "pending_review", "in_progress", "new", "overdue"]
+            priority_cycle = ["low", "medium", "high", "medium"]
+
+            for week in range(27, 79):
+                for idx in range(4):
+                    assigned_username = historical_assignees[(week + idx) % len(historical_assignees)]
+                    creator_username = historical_creators[(week + idx * 2) % len(historical_creators)]
+                    status = status_cycle[(week + idx) % len(status_cycle)]
+                    priority = priority_cycle[(week + idx) % len(priority_cycle)]
+                    created_minutes_ago = week * 7 * 24 * 60 + idx * 240
+                    due_in_days = -(week * 7 - (idx + 2))
+                    title = f"Архивная задача W{week:02d}-{idx + 1}"
+                    description = (
+                        f"Расширенный ретро-набор для сравнения периодов: неделя {week}, слот {idx + 1}. "
+                        "Используется в аналитике по нагрузке и динамике выполнения задач."
+                    )
+
+                    review_comment = ""
+                    reviewed_by_username: str | None = None
+                    executor_comment = ""
+                    if status == "archived":
+                        review_comment = "Работа принята и отправлена в архив."
+                        reviewed_by_username = "admin"
+                        executor_comment = "Задача выполнена в полном объеме."
+                    elif status == "rework":
+                        review_comment = "Возврат на доработку после проверки."
+                        reviewed_by_username = "admin"
+                        executor_comment = "Передано на проверку с комментариями."
+                    elif status == "pending_review":
+                        executor_comment = "Завершено, ожидается решение проверяющего."
+                    elif status == "in_progress":
+                        executor_comment = "Выполняется по плану."
+
+                    ensure_task(
+                        title,
+                        description,
+                        assigned_username,
+                        creator_username,
+                        priority,
+                        status,
+                        due_in_days,
+                        created_minutes_ago,
+                        review_comment,
+                        reviewed_by_username,
+                        executor_comment,
+                    )
+
+            conn.execute(
+                """
+                INSERT INTO automation_state (key, value, updated_at)
+                VALUES ('demo_history_tasks_v2', '1', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (now_utc().isoformat(),),
+            )
+
+        weekly_reports_seeded_v2 = conn.execute(
+            "SELECT value FROM automation_state WHERE key = 'demo_weekly_reports_seed_v2'"
+        ).fetchone()
+        if not weekly_reports_seeded_v2:
+            department_names = [
+                "ИТ",
+                "Разработка",
+                "Аналитика",
+                "Поддержка",
+                "Администрация",
+                "Информационная безопасность",
+            ]
+            for week in range(22, 79):
+                ref_dt = now_ts - timedelta(days=7 * week)
+                iso = ref_dt.isocalendar()
+                period_key = f"{iso.year}-W{iso.week:02d}"
+                exists = conn.execute(
+                    "SELECT 1 FROM weekly_reports WHERE period_key = ? LIMIT 1",
+                    (period_key,),
+                ).fetchone()
+                if exists:
+                    continue
+                base = 6 + ((week * 3) % 8)
+                report = {
+                    "period": period_key,
+                    "generated_at": (ref_dt + timedelta(days=7, hours=9)).isoformat(),
+                    "overdue": int(max(1, (base // 2) + (week % 3))),
+                    "pending_review": int(max(1, (base // 2) + ((week + 1) % 4))),
+                    "security_incidents_7d": int((week + 1) % 4),
+                    "active_users_7d": int(7 + ((week * 2) % 7)),
+                    "department_load": [
+                        {
+                            "department": dep,
+                            "open_tasks": int(max(1, base + ((idx + week) % 5) - 2)),
+                        }
+                        for idx, dep in enumerate(department_names)
+                    ],
+                    "department_weekly": [
+                        {
+                            "department": dep,
+                            "created_7d": int(base + ((idx + week) % 5)),
+                            "completed_7d": int(max(1, base - 2 + ((idx + week) % 4))),
+                            "returned_rework_7d": int((idx + week) % 3),
+                            "overdue_open": int(max(0, (base // 3) + ((idx + week) % 3) - 1)),
+                        }
+                        for idx, dep in enumerate(department_names)
+                    ],
+                }
+                created_at = (ref_dt + timedelta(days=7, hours=9)).isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO weekly_reports (period_key, report_json, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (period_key, json.dumps(report, ensure_ascii=False), created_at),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO automation_state (key, value, updated_at)
+                VALUES ('demo_weekly_reports_seed_v2', '1', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (now_utc().isoformat(),),
+            )
 
         admin_id = uid("admin")
         if admin_id:
@@ -1531,6 +1908,189 @@ def init_db() -> None:
             None,
         )
 
+        goals_seeded = conn.execute(
+            "SELECT value FROM automation_state WHERE key = 'demo_goals_seed_v1'"
+        ).fetchone()
+        if not goals_seeded:
+            goals_seed = [
+                (
+                    "Снижение просрочек SLA",
+                    "Снизить долю просроченных задач в ИТ и поддержке.",
+                    "demo_lead",
+                    "ИТ",
+                    20,
+                    11,
+                    "active",
+                    (now_ts - timedelta(days=21)).isoformat(),
+                    (now_ts + timedelta(days=40)).isoformat(),
+                ),
+                (
+                    "Стабилизация релизного процесса",
+                    "Поднять долю задач, закрытых без возврата на доработку.",
+                    "demo_dev",
+                    "Разработка",
+                    15,
+                    9,
+                    "active",
+                    (now_ts - timedelta(days=15)).isoformat(),
+                    (now_ts + timedelta(days=45)).isoformat(),
+                ),
+                (
+                    "Кадровые операции без задержек",
+                    "Сократить время обработки кадровых задач и согласований.",
+                    "demo_hr",
+                    "Администрация",
+                    12,
+                    12,
+                    "completed",
+                    (now_ts - timedelta(days=60)).isoformat(),
+                    (now_ts - timedelta(days=5)).isoformat(),
+                ),
+            ]
+            for title, description, owner_username, department, target_value, current_value, status, period_start, period_end in goals_seed:
+                owner_id = uid(owner_username) or uid("admin")
+                exists = conn.execute(
+                    "SELECT id FROM project_goals WHERE title = ? LIMIT 1",
+                    (title,),
+                ).fetchone()
+                if exists:
+                    continue
+                ts = now_utc().isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO project_goals (
+                        title, description, owner_user_id, department, target_value, current_value, status,
+                        period_start, period_end, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        title,
+                        description,
+                        owner_id,
+                        department,
+                        int(target_value),
+                        int(current_value),
+                        status,
+                        period_start,
+                        period_end,
+                        ts,
+                        ts,
+                    ),
+                )
+
+            # Привязываем ключевые задачи к целям.
+            goal_rows = conn.execute("SELECT id, title FROM project_goals").fetchall()
+            goal_by_title = {str(r["title"]): int(r["id"]) for r in goal_rows}
+            link_pairs = [
+                ("Снижение просрочек SLA", "Проверить резервное копирование"),
+                ("Снижение просрочек SLA", "Проверить журнал уязвимостей"),
+                ("Стабилизация релизного процесса", "Уточнить структуру KPI по разработке"),
+                ("Стабилизация релизного процесса", "Подготовить план обучения поддержки"),
+                ("Кадровые операции без задержек", "Сверка кадровых начислений"),
+            ]
+            for goal_title, task_title in link_pairs:
+                goal_id = goal_by_title.get(goal_title)
+                task = conn.execute("SELECT id FROM tasks WHERE title = ? LIMIT 1", (task_title,)).fetchone()
+                if not goal_id or not task:
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO goal_task_links (goal_id, task_id, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (goal_id, int(task["id"]), now_utc().isoformat()),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO automation_state (key, value, updated_at)
+                VALUES ('demo_goals_seed_v1', '1', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (now_utc().isoformat(),),
+            )
+
+        risks_seeded = conn.execute(
+            "SELECT value FROM automation_state WHERE key = 'demo_task_risks_seed_v1'"
+        ).fetchone()
+        if not risks_seeded:
+            risk_seed = [
+                (
+                    "Проверить журнал уязвимостей",
+                    "Риск срыва срока из-за неполных данных по CVE",
+                    "Требуется сверка статуса уязвимостей с инфраструктурой.",
+                    4,
+                    5,
+                    "employee",
+                    (now_ts + timedelta(days=2)).isoformat(),
+                    "open",
+                ),
+                (
+                    "Сверка кадровых начислений",
+                    "Риск повторной доработки отчета",
+                    "Возможны расхождения при неполных данных от смежных подразделений.",
+                    3,
+                    4,
+                    "demo_fin",
+                    (now_ts + timedelta(days=4)).isoformat(),
+                    "mitigated",
+                ),
+                (
+                    "Подготовить квартальный фин.срез",
+                    "Риск задержки из-за ручной консолидации",
+                    "Высокая трудоемкость ручной проверки может сместить дедлайн.",
+                    3,
+                    5,
+                    "demo_hr",
+                    (now_ts + timedelta(days=1)).isoformat(),
+                    "open",
+                ),
+            ]
+            for task_title, title, description, probability, impact, owner_username, deadline, status in risk_seed:
+                task = conn.execute("SELECT id FROM tasks WHERE title = ? LIMIT 1", (task_title,)).fetchone()
+                owner_id = uid(owner_username) or uid("admin")
+                if not task or not owner_id:
+                    continue
+                exists = conn.execute(
+                    "SELECT 1 FROM task_risks WHERE task_id = ? AND title = ? LIMIT 1",
+                    (int(task["id"]), title),
+                ).fetchone()
+                if exists:
+                    continue
+                ts = now_utc().isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO task_risks (
+                        task_id, title, description, probability, impact, owner_user_id, response_deadline, status,
+                        created_by, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(task["id"]),
+                        title,
+                        description,
+                        int(probability),
+                        int(impact),
+                        owner_id,
+                        deadline,
+                        status,
+                        uid("admin") or owner_id,
+                        ts,
+                        ts,
+                    ),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO automation_state (key, value, updated_at)
+                VALUES ('demo_task_risks_seed_v1', '1', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (now_utc().isoformat(),),
+            )
+
         demo_activity_seeded = conn.execute(
             "SELECT value FROM automation_state WHERE key = 'demo_activity_seed_v2'"
         ).fetchone()
@@ -1635,6 +2195,76 @@ def init_db() -> None:
                 """
                 INSERT INTO automation_state (key, value, updated_at)
                 VALUES ('demo_activity_seed_v2', '1', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (now_utc().isoformat(),),
+            )
+
+        demo_activity_history_seeded = conn.execute(
+            "SELECT value FROM automation_state WHERE key = 'demo_activity_history_v1'"
+        ).fetchone()
+        if not demo_activity_history_seeded:
+            actors = [uid("admin"), uid("employee"), uid("demo_lead"), uid("demo_dev"), uid("demo_support"), uid("demo_hr")]
+            actions = [
+                "LOGIN_SUCCESS",
+                "TASK_UPDATED",
+                "WALL_POST_CREATED",
+                "WALL_COMMENT_CREATED",
+                "DOCUMENT_CREATED",
+                "TASK_REQUEST_CREATED",
+                "PASSWORD_CHANGED",
+                "PROFILE_UPDATED",
+                "TASK_APPROVED",
+                "TASK_REWORK_REQUESTED",
+            ]
+            for idx in range(1, 181):
+                actor = actors[idx % len(actors)]
+                if not actor:
+                    continue
+                action = actions[idx % len(actions)]
+                conn.execute(
+                    """
+                    INSERT INTO audit_logs (user_id, action, details, ip_address, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        actor,
+                        action,
+                        json.dumps({"seed": True, "kind": "history", "seq": idx}, ensure_ascii=False),
+                        f"10.20.{idx % 11}.{(idx % 200) + 10}",
+                        ts_minus(24 * 60 * (idx * 2)),
+                    ),
+                )
+
+            incident_types = ["failed_logins_spike", "new_ip_detected", "login_out_of_hours", "bruteforce_suspected"]
+            severities = ["low", "medium", "high"]
+            for idx in range(1, 41):
+                user_id = actors[idx % len(actors)]
+                username = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone() if user_id else None
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO security_incidents (
+                        user_id, username, incident_key, incident_type, severity, message, ip_address, metadata, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        username["username"] if username else None,
+                        f"seed_incident_history_{idx}",
+                        incident_types[idx % len(incident_types)],
+                        severities[idx % len(severities)],
+                        "Историческая запись для анализа динамики безопасности.",
+                        f"172.16.{idx % 16}.{(idx % 220) + 5}",
+                        json.dumps({"seed": True, "batch": "history_v1"}, ensure_ascii=False),
+                        ts_minus(24 * 60 * (idx * 3)),
+                    ),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO automation_state (key, value, updated_at)
+                VALUES ('demo_activity_history_v1', '1', ?)
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
                 """,
                 (now_utc().isoformat(),),

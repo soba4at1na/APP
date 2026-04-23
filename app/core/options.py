@@ -110,6 +110,19 @@ def add_department(name: str) -> None:
         if exists:
             raise HTTPException(status_code=400, detail="Такой отдел уже существует")
         conn.execute("INSERT INTO departments (name) VALUES (?)", (value,))
+        # Отдел должен быть доступен в выборе сотрудника, который работает через org_units.
+        root = conn.execute("SELECT id FROM org_units WHERE name = 'Дирекция' LIMIT 1").fetchone()
+        now_row = conn.execute("SELECT datetime('now') AS ts").fetchone()
+        ts = now_row["ts"] if now_row else "1970-01-01T00:00:00"
+        existing_unit = conn.execute("SELECT id FROM org_units WHERE name = ? LIMIT 1", (value,)).fetchone()
+        if not existing_unit:
+            conn.execute(
+                """
+                INSERT INTO org_units (name, parent_id, head_user_id, created_at, updated_at)
+                VALUES (?, ?, NULL, ?, ?)
+                """,
+                (value, int(root["id"]) if root else None, ts, ts),
+            )
 
 
 def delete_position(name: str) -> None:
@@ -129,6 +142,15 @@ def delete_department(name: str) -> None:
         used = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE department = ?", (value,)).fetchone()["cnt"]
         if used > 0:
             raise HTTPException(status_code=400, detail="Нельзя удалить отдел: он назначен пользователям")
+        unit = conn.execute("SELECT id FROM org_units WHERE name = ? LIMIT 1", (value,)).fetchone()
+        if unit:
+            assigned = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE org_unit_id = ?", (int(unit["id"]),)).fetchone()["cnt"]
+            if assigned > 0:
+                raise HTTPException(status_code=400, detail="Нельзя удалить отдел: в подразделении есть пользователи")
+            children = conn.execute("SELECT COUNT(*) AS cnt FROM org_units WHERE parent_id = ?", (int(unit["id"]),)).fetchone()["cnt"]
+            if children > 0:
+                raise HTTPException(status_code=400, detail="Нельзя удалить отдел: есть подчиненные подразделения")
+            conn.execute("DELETE FROM org_units WHERE id = ?", (int(unit["id"]),))
         deleted = conn.execute("DELETE FROM departments WHERE name = ?", (value,))
         if deleted.rowcount == 0:
             raise HTTPException(status_code=404, detail="Отдел не найден")

@@ -31,10 +31,36 @@ def dashboard_stats(user=Depends(current_user)) -> dict:
                 (week_ago,),
             ).fetchone()["cnt"]
         else:
-            counts["my_tasks"] = conn.execute(
+            my_assigned = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM tasks WHERE assigned_to = ? AND status IN ('new','in_progress','rework','overdue')",
                 (user["id"],),
             ).fetchone()["cnt"]
+            my_to_accept = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM tasks
+                WHERE status = 'pending_review'
+                  AND COALESCE(
+                        acceptor_user_id,
+                        (
+                            SELECT tr.requester_id
+                            FROM task_history th
+                            JOIN task_requests tr
+                              ON tr.id = CAST(json_extract(th.metadata, '$.task_request_id') AS INTEGER)
+                            WHERE th.task_id = tasks.id
+                              AND th.event_type = 'created'
+                              AND json_extract(th.metadata, '$.source') = 'task_request'
+                            ORDER BY th.id DESC
+                            LIMIT 1
+                        ),
+                        created_by
+                  ) = ?
+                """,
+                (user["id"],),
+            ).fetchone()["cnt"]
+            counts["my_tasks"] = my_assigned
+            counts["my_tasks_to_accept"] = my_to_accept
+            counts["my_tasks_total"] = int(my_assigned or 0) + int(my_to_accept or 0)
             counts["my_task_requests"] = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM task_requests WHERE requester_id = ? AND status = 'pending'",
                 (user["id"],),

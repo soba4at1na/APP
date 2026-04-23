@@ -301,13 +301,14 @@ def _process_recurring_templates(conn, now_dt: datetime) -> int:
         due_date = (now_dt + timedelta(days=2)).isoformat()
         conn.execute(
             """
-            INSERT INTO tasks (title, description, assigned_to, created_by, priority, status, due_date, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'new', ?, ?, ?)
+            INSERT INTO tasks (title, description, assigned_to, created_by, acceptor_user_id, priority, status, due_date, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
             """,
             (
                 row["title"],
                 row["description"],
                 row["assigned_to"],
+                row["created_by"],
                 row["created_by"],
                 row["priority"],
                 due_date,
@@ -393,7 +394,7 @@ def _build_weekly_management_report(conn, now_dt: datetime) -> tuple[str, dict] 
     since = (now_dt - timedelta(days=7)).isoformat()
     overdue_count = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE status = 'overdue'").fetchone()["cnt"]
     pending_review_count = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE status = 'pending_review'").fetchone()["cnt"]
-    dept_rows = conn.execute(
+    dept_open_rows = conn.execute(
         """
         SELECT u.department, COUNT(*) AS cnt
         FROM tasks t
@@ -402,6 +403,22 @@ def _build_weekly_management_report(conn, now_dt: datetime) -> tuple[str, dict] 
         GROUP BY u.department
         ORDER BY cnt DESC, u.department
         """
+    ).fetchall()
+    dept_week_rows = conn.execute(
+        """
+        SELECT
+            COALESCE(u.department, 'Без отдела') AS department,
+            SUM(CASE WHEN t.created_at >= ? THEN 1 ELSE 0 END) AS created_7d,
+            SUM(CASE WHEN t.status = 'archived' AND COALESCE(t.reviewed_at, t.updated_at) >= ? THEN 1 ELSE 0 END) AS completed_7d,
+            SUM(CASE WHEN t.status = 'rework' AND COALESCE(t.reviewed_at, t.updated_at) >= ? THEN 1 ELSE 0 END) AS returned_rework_7d,
+            SUM(CASE WHEN t.status = 'overdue' THEN 1 ELSE 0 END) AS overdue_open
+        FROM users u
+        LEFT JOIN tasks t ON t.assigned_to = u.id
+        WHERE u.is_active = 1
+        GROUP BY COALESCE(u.department, 'Без отдела')
+        ORDER BY department
+        """,
+        (since, since, since),
     ).fetchall()
     incidents = conn.execute(
         "SELECT COUNT(*) AS cnt FROM security_incidents WHERE created_at >= ?",
@@ -424,7 +441,17 @@ def _build_weekly_management_report(conn, now_dt: datetime) -> tuple[str, dict] 
                 "department": (r["department"] or "Без отдела"),
                 "open_tasks": int(r["cnt"] or 0),
             }
-            for r in dept_rows
+            for r in dept_open_rows
+        ],
+        "department_weekly": [
+            {
+                "department": (r["department"] or "Без отдела"),
+                "created_7d": int(r["created_7d"] or 0),
+                "completed_7d": int(r["completed_7d"] or 0),
+                "returned_rework_7d": int(r["returned_rework_7d"] or 0),
+                "overdue_open": int(r["overdue_open"] or 0),
+            }
+            for r in dept_week_rows
         ],
     }
     return period_key, report

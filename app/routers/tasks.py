@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -85,6 +85,75 @@ def _managed_users(conn, head_user_id: int) -> list[dict]:
     ]
 
 
+def _workload_by_user_ids(conn, user_ids: list[int]) -> dict[int, dict]:
+    if not user_ids:
+        return {}
+    placeholders = ",".join("?" for _ in user_ids)
+    rows = conn.execute(
+        f"""
+        SELECT
+            assigned_to AS user_id,
+            SUM(CASE WHEN status IN ('new','in_progress','rework','overdue') THEN 1 ELSE 0 END) AS active_tasks,
+            SUM(CASE WHEN status = 'pending_review' THEN 1 ELSE 0 END) AS pending_review_tasks,
+            SUM(CASE WHEN status = 'overdue' THEN 1 ELSE 0 END) AS overdue_tasks,
+            SUM(CASE WHEN status IN ('new','in_progress','pending_review','rework','overdue') THEN 1 ELSE 0 END) AS open_total,
+            SUM(CASE WHEN status IN ('new','in_progress','pending_review','rework','overdue') AND priority = 'high' THEN 1 ELSE 0 END) AS high_priority_open
+        FROM tasks
+        WHERE assigned_to IN ({placeholders})
+        GROUP BY assigned_to
+        """,
+        tuple(user_ids),
+    ).fetchall()
+    result = {
+        int(uid): {
+            "active_tasks": 0,
+            "pending_review_tasks": 0,
+            "overdue_tasks": 0,
+            "open_total": 0,
+            "high_priority_open": 0,
+        }
+        for uid in user_ids
+    }
+    for row in rows:
+        uid = int(row["user_id"])
+        result[uid] = {
+            "active_tasks": int(row["active_tasks"] or 0),
+            "pending_review_tasks": int(row["pending_review_tasks"] or 0),
+            "overdue_tasks": int(row["overdue_tasks"] or 0),
+            "open_total": int(row["open_total"] or 0),
+            "high_priority_open": int(row["high_priority_open"] or 0),
+        }
+    return result
+
+
+def _effective_task_acceptor_id(
+    conn,
+    *,
+    task_id: int,
+    created_by: int | None,
+    acceptor_user_id: int | None,
+) -> int:
+    if acceptor_user_id is not None:
+        return int(acceptor_user_id)
+    row = conn.execute(
+        """
+        SELECT tr.requester_id
+        FROM task_history th
+        JOIN task_requests tr
+          ON tr.id = CAST(json_extract(th.metadata, '$.task_request_id') AS INTEGER)
+        WHERE th.task_id = ?
+          AND th.event_type = 'created'
+          AND json_extract(th.metadata, '$.source') = 'task_request'
+        ORDER BY th.id DESC
+        LIMIT 1
+        """,
+        (int(task_id),),
+    ).fetchone()
+    if row and row["requester_id"] is not None:
+        return int(row["requester_id"])
+    return int(created_by or 0)
+
+
 def _notify_user(conn, user_id: int, kind: str, title: str, message: str, payload: dict | None = None) -> None:
     conn.execute(
         """
@@ -136,26 +205,52 @@ def list_tasks(
     with db_conn() as conn:
         if user["role"] == "admin":
             query = """
-                SELECT t.*, ua.full_name AS assigned_name, uc.full_name AS creator_name, ur.full_name AS reviewer_name
-                FROM tasks t
-                JOIN users ua ON ua.id = t.assigned_to
-                JOIN users uc ON uc.id = t.created_by
-                LEFT JOIN users ur ON ur.id = t.reviewed_by
+                WITH task_base AS (
+                    SELECT
+                        t.*,
+                        COALESCE(
+                            t.acceptor_user_id,
+                            (
+                                SELECT tr.requester_id
+                                FROM task_history th
+                                JOIN task_requests tr
+                                  ON tr.id = CAST(json_extract(th.metadata, '$.task_request_id') AS INTEGER)
+                                WHERE th.task_id = t.id
+                                  AND th.event_type = 'created'
+                                  AND json_extract(th.metadata, '$.source') = 'task_request'
+                                ORDER BY th.id DESC
+                                LIMIT 1
+                            ),
+                            t.created_by
+                        ) AS effective_acceptor_id
+                    FROM tasks t
+                )
+                SELECT
+                    tb.*,
+                    ua.full_name AS assigned_name,
+                    uc.full_name AS creator_name,
+                    ur.full_name AS reviewer_name,
+                    up.full_name AS acceptor_name
+                FROM task_base tb
+                JOIN users ua ON ua.id = tb.assigned_to
+                JOIN users uc ON uc.id = tb.created_by
+                LEFT JOIN users ur ON ur.id = tb.reviewed_by
+                LEFT JOIN users up ON up.id = tb.effective_acceptor_id
                 WHERE 1=1
             """
             params: list[object] = []
             if status:
-                query += " AND t.status = ?"
+                query += " AND tb.status = ?"
                 params.append(status)
             if priority:
-                query += " AND t.priority = ?"
+                query += " AND tb.priority = ?"
                 params.append(priority)
             if assigned_to:
-                query += " AND t.assigned_to = ?"
+                query += " AND tb.assigned_to = ?"
                 params.append(assigned_to)
             query += """
                 ORDER BY
-                    CASE t.status
+                    CASE tb.status
                         WHEN 'new' THEN 1
                         WHEN 'overdue' THEN 2
                         WHEN 'in_progress' THEN 3
@@ -163,37 +258,67 @@ def list_tasks(
                         WHEN 'rework' THEN 5
                         ELSE 6
                     END,
-                    t.created_at DESC
+                    tb.created_at DESC
             """
             rows = conn.execute(query, tuple(params)).fetchall()
         else:
             query = """
-                SELECT t.*, ua.full_name AS assigned_name, uc.full_name AS creator_name, ur.full_name AS reviewer_name
-                FROM tasks t
-                JOIN users ua ON ua.id = t.assigned_to
-                JOIN users uc ON uc.id = t.created_by
-                LEFT JOIN users ur ON ur.id = t.reviewed_by
-                WHERE t.assigned_to = ? AND t.status NOT IN ('pending_review','archived','done')
+                WITH task_base AS (
+                    SELECT
+                        t.*,
+                        COALESCE(
+                            t.acceptor_user_id,
+                            (
+                                SELECT tr.requester_id
+                                FROM task_history th
+                                JOIN task_requests tr
+                                  ON tr.id = CAST(json_extract(th.metadata, '$.task_request_id') AS INTEGER)
+                                WHERE th.task_id = t.id
+                                  AND th.event_type = 'created'
+                                  AND json_extract(th.metadata, '$.source') = 'task_request'
+                                ORDER BY th.id DESC
+                                LIMIT 1
+                            ),
+                            t.created_by
+                        ) AS effective_acceptor_id
+                    FROM tasks t
+                )
+                SELECT
+                    tb.*,
+                    ua.full_name AS assigned_name,
+                    uc.full_name AS creator_name,
+                    ur.full_name AS reviewer_name,
+                    up.full_name AS acceptor_name
+                FROM task_base tb
+                JOIN users ua ON ua.id = tb.assigned_to
+                JOIN users uc ON uc.id = tb.created_by
+                LEFT JOIN users ur ON ur.id = tb.reviewed_by
+                LEFT JOIN users up ON up.id = tb.effective_acceptor_id
+                WHERE (
+                    (tb.assigned_to = ? AND tb.status NOT IN ('pending_review','archived','done'))
+                    OR
+                    (tb.status = 'pending_review' AND tb.effective_acceptor_id = ?)
+                )
             """
-            params = [user["id"]]
+            params = [user["id"], user["id"]]
             if status:
-                query += " AND t.status = ?"
+                query += " AND tb.status = ?"
                 params.append(status)
             if priority:
-                query += " AND t.priority = ?"
+                query += " AND tb.priority = ?"
                 params.append(priority)
             if assigned_to and int(assigned_to) != int(user["id"]):
                 return {"items": []}
             query += """
                 ORDER BY
-                    CASE t.status
+                    CASE tb.status
                         WHEN 'new' THEN 1
                         WHEN 'overdue' THEN 2
                         WHEN 'in_progress' THEN 3
                         WHEN 'rework' THEN 4
                         ELSE 5
                     END,
-                    t.created_at DESC
+                    tb.created_at DESC
             """
             rows = conn.execute(query, tuple(params)).fetchall()
 
@@ -208,6 +333,8 @@ def list_tasks(
                 "creator_id": r["created_by"],
                 "creator_name": r["creator_name"],
                 "reviewer_id": r["reviewed_by"],
+                "acceptor_id": int(r["effective_acceptor_id"] or 0),
+                "acceptor_name": r["acceptor_name"] or r["creator_name"],
                 "priority": r["priority"],
                 "status": r["status"],
                 "due_date": r["due_date"],
@@ -217,7 +344,10 @@ def list_tasks(
                 "reviewed_at": r["reviewed_at"],
                 "reviewer_name": r["reviewer_name"] or "",
                 "can_edit": user["role"] == "admin" or r["assigned_to"] == user["id"],
-                "can_review": user["role"] == "admin" and r["status"] == "pending_review",
+                "can_review": (
+                    str(r["status"] or "") == "pending_review"
+                    and int(r["effective_acceptor_id"] or 0) == int(user["id"])
+                ),
             }
             for r in rows
         ]
@@ -228,12 +358,19 @@ def list_tasks(
 def get_task_history(task_id: int, user=Depends(current_user)) -> dict:
     with db_conn() as conn:
         task = conn.execute(
-            "SELECT id, assigned_to FROM tasks WHERE id = ?",
+            "SELECT id, assigned_to, status, acceptor_user_id, created_by FROM tasks WHERE id = ?",
             (task_id,),
         ).fetchone()
         if not task:
             raise HTTPException(status_code=404, detail="Задача не найдена")
-        if user["role"] != "admin" and int(task["assigned_to"]) != int(user["id"]):
+        reviewer_id = _effective_task_acceptor_id(
+            conn,
+            task_id=int(task["id"]),
+            created_by=task["created_by"],
+            acceptor_user_id=task["acceptor_user_id"],
+        )
+        can_review = str(task["status"] or "") == "pending_review" and reviewer_id == int(user["id"])
+        if user["role"] != "admin" and int(task["assigned_to"]) != int(user["id"]) and not can_review:
             raise HTTPException(status_code=403, detail="Нет прав на просмотр истории задачи")
         items = list_task_history(conn, int(task_id), limit=120)
     return {"items": items}
@@ -252,6 +389,8 @@ def list_manageable_users(user=Depends(current_user)) -> dict:
                 ORDER BY u.full_name COLLATE NOCASE
                 """
             ).fetchall()
+            user_ids = [int(r["id"]) for r in rows]
+            workload_map = _workload_by_user_ids(conn, user_ids)
             return {
                 "items": [
                     {
@@ -262,6 +401,7 @@ def list_manageable_users(user=Depends(current_user)) -> dict:
                         "department": r["department"] or "",
                         "org_unit_id": r["org_unit_id"],
                         "org_unit_name": r["org_unit_name"] or "",
+                        "workload": workload_map.get(int(r["id"]), {}),
                     }
                     for r in rows
                 ],
@@ -270,7 +410,129 @@ def list_manageable_users(user=Depends(current_user)) -> dict:
 
         if not _is_org_head(conn, int(user["id"])):
             return {"items": [], "is_org_head": False}
-        return {"items": _managed_users(conn, int(user["id"])), "is_org_head": True}
+        items = _managed_users(conn, int(user["id"]))
+        user_ids = [int(item["id"]) for item in items]
+        workload_map = _workload_by_user_ids(conn, user_ids)
+        for item in items:
+            item["workload"] = workload_map.get(int(item["id"]), {})
+        return {"items": items, "is_org_head": True}
+
+
+@router.get("/api/tasks/workload")
+def task_workload(user=Depends(current_user)) -> dict:
+    process_all_automations()
+    with db_conn() as conn:
+        if user["role"] == "admin":
+            rows = conn.execute(
+                """
+                SELECT u.id, u.username, u.full_name, u.department, u.org_unit_id, ou.name AS org_unit_name
+                FROM users u
+                LEFT JOIN org_units ou ON ou.id = u.org_unit_id
+                WHERE u.is_active = 1
+                ORDER BY u.full_name COLLATE NOCASE
+                """
+            ).fetchall()
+        elif _is_org_head(conn, int(user["id"])):
+            managed = _managed_users(conn, int(user["id"]))
+            managed_ids = [int(item["id"]) for item in managed]
+            if int(user["id"]) not in managed_ids:
+                managed_ids.append(int(user["id"]))
+            placeholders = ",".join("?" for _ in managed_ids)
+            rows = conn.execute(
+                f"""
+                SELECT u.id, u.username, u.full_name, u.department, u.org_unit_id, ou.name AS org_unit_name
+                FROM users u
+                LEFT JOIN org_units ou ON ou.id = u.org_unit_id
+                WHERE u.is_active = 1 AND u.id IN ({placeholders})
+                ORDER BY u.full_name COLLATE NOCASE
+                """,
+                tuple(managed_ids),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT u.id, u.username, u.full_name, u.department, u.org_unit_id, ou.name AS org_unit_name
+                FROM users u
+                LEFT JOIN org_units ou ON ou.id = u.org_unit_id
+                WHERE u.id = ?
+                """,
+                (int(user["id"]),),
+            ).fetchall()
+
+        user_ids = [int(r["id"]) for r in rows]
+        workload_map = _workload_by_user_ids(conn, user_ids)
+        items: list[dict] = []
+        departments: dict[str, dict] = {}
+        for row in rows:
+            uid = int(row["id"])
+            wl = workload_map.get(uid, {})
+            entry = {
+                "id": uid,
+                "username": row["username"],
+                "full_name": row["full_name"],
+                "department": row["department"] or "Без отдела",
+                "org_unit_id": row["org_unit_id"],
+                "org_unit_name": row["org_unit_name"] or "",
+                "workload": {
+                    "active_tasks": int(wl.get("active_tasks", 0)),
+                    "pending_review_tasks": int(wl.get("pending_review_tasks", 0)),
+                    "overdue_tasks": int(wl.get("overdue_tasks", 0)),
+                    "open_total": int(wl.get("open_total", 0)),
+                    "high_priority_open": int(wl.get("high_priority_open", 0)),
+                },
+            }
+            items.append(entry)
+            dep = entry["department"]
+            if dep not in departments:
+                departments[dep] = {
+                    "department": dep,
+                    "users_count": 0,
+                    "active_tasks": 0,
+                    "pending_review_tasks": 0,
+                    "overdue_tasks": 0,
+                    "open_total": 0,
+                    "high_priority_open": 0,
+                }
+            departments[dep]["users_count"] += 1
+            for key in ("active_tasks", "pending_review_tasks", "overdue_tasks", "open_total", "high_priority_open"):
+                departments[dep][key] += int(entry["workload"][key])
+
+        week_since = (now_utc() - timedelta(days=7)).isoformat()
+        if user_ids:
+            dep_placeholders = ",".join("?" for _ in user_ids)
+            weekly_rows = conn.execute(
+                f"""
+                SELECT
+                    COALESCE(u.department, 'Без отдела') AS department,
+                    SUM(CASE WHEN t.created_at >= ? THEN 1 ELSE 0 END) AS created_7d,
+                    SUM(CASE WHEN t.status = 'archived' AND COALESCE(t.reviewed_at, t.updated_at) >= ? THEN 1 ELSE 0 END) AS completed_7d,
+                    SUM(CASE WHEN t.status = 'rework' AND COALESCE(t.reviewed_at, t.updated_at) >= ? THEN 1 ELSE 0 END) AS returned_rework_7d
+                FROM users u
+                LEFT JOIN tasks t ON t.assigned_to = u.id
+                WHERE u.is_active = 1
+                  AND u.id IN ({dep_placeholders})
+                GROUP BY COALESCE(u.department, 'Без отдела')
+                """,
+                (week_since, week_since, week_since, *user_ids),
+            ).fetchall()
+        else:
+            weekly_rows = []
+
+        weekly_by_dep = {
+            (r["department"] or "Без отдела"): {
+                "created_7d": int(r["created_7d"] or 0),
+                "completed_7d": int(r["completed_7d"] or 0),
+                "returned_rework_7d": int(r["returned_rework_7d"] or 0),
+            }
+            for r in weekly_rows
+        }
+        for dep_name, dep_data in departments.items():
+            dep_data.update(weekly_by_dep.get(dep_name, {"created_7d": 0, "completed_7d": 0, "returned_rework_7d": 0}))
+
+    return {
+        "items": items,
+        "departments": list(departments.values()),
+    }
 
 
 @router.post("/api/tasks")
@@ -294,13 +556,14 @@ def create_task(payload: TaskCreatePayload, request: Request, user=Depends(curre
         due_date = normalize_due_date(payload.due_date)
         conn.execute(
             """
-            INSERT INTO tasks (title, description, assigned_to, created_by, priority, status, due_date, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'new', ?, ?, ?)
+            INSERT INTO tasks (title, description, assigned_to, created_by, acceptor_user_id, priority, status, due_date, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
             """,
             (
                 payload.title.strip(),
                 payload.description.strip(),
                 payload.assigned_to,
+                user["id"],
                 user["id"],
                 payload.priority,
                 due_date,
@@ -356,7 +619,7 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             """
             SELECT
                 id, title, description, assigned_to, created_by, priority, status,
-                due_date, executor_comment, review_comment, updated_at
+                due_date, executor_comment, review_comment, updated_at, acceptor_user_id
             FROM tasks
             WHERE id = ?
             """,
@@ -425,7 +688,7 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             """
             SELECT
                 id, title, description, assigned_to, created_by, priority, status,
-                due_date, executor_comment, review_comment
+                due_date, executor_comment, review_comment, acceptor_user_id
             FROM tasks
             WHERE id = ?
             """,
@@ -438,6 +701,21 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             event_comment = ""
             if next_status == "pending_review":
                 event_comment = (updated_task["executor_comment"] or "").strip() or "Исполнитель отправил задачу на проверку"
+                reviewer_id = _effective_task_acceptor_id(
+                    conn,
+                    task_id=int(updated_task["id"]),
+                    created_by=updated_task["created_by"],
+                    acceptor_user_id=updated_task["acceptor_user_id"],
+                )
+                if reviewer_id > 0:
+                    _notify_user(
+                        conn,
+                        reviewer_id,
+                        "task_pending_review",
+                        "Задача ожидает вашей проверки",
+                        f"Задача «{updated_task['title']}» переведена в статус «На проверке».",
+                        {"task_id": int(task_id), "assigned_to": int(updated_task["assigned_to"])},
+                    )
             record_task_event(
                 conn,
                 int(task_id),
@@ -501,17 +779,27 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
 
 @router.post("/api/tasks/{task_id}/review")
 def review_task(task_id: int, payload: TaskReviewPayload, request: Request, user=Depends(current_user)) -> dict:
-    require_admin(user)
     with db_conn() as conn:
-        task = conn.execute("SELECT id, status, assigned_to FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        task = conn.execute(
+            "SELECT id, status, assigned_to, created_by, acceptor_user_id, title FROM tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
         if not task:
             raise HTTPException(status_code=404, detail="Задача не найдена")
         if task["status"] != "pending_review":
             raise HTTPException(status_code=400, detail="Задача не находится на проверке")
+        reviewer_id = _effective_task_acceptor_id(
+            conn,
+            task_id=int(task["id"]),
+            created_by=task["created_by"],
+            acceptor_user_id=task["acceptor_user_id"],
+        )
+        if int(user["id"]) != reviewer_id:
+            raise HTTPException(status_code=403, detail="Проверку задачи может выполнять только постановщик задачи")
 
         review_ts = now_utc().isoformat()
         if payload.approve:
-            review_comment = (payload.comment or "Принято администратором").strip()
+            review_comment = (payload.comment or "Подтверждено постановщиком задачи").strip()
             conn.execute(
                 """
                 UPDATE tasks
@@ -534,13 +822,21 @@ def review_task(task_id: int, payload: TaskReviewPayload, request: Request, user
                 from_status="pending_review",
                 to_status="archived",
                 comment=review_comment,
-                metadata={"source": "admin_review", "assigned_to": int(task["assigned_to"])},
+                metadata={"source": "task_acceptance", "assigned_to": int(task["assigned_to"])},
                 created_at=review_ts,
+            )
+            _notify_user(
+                conn,
+                int(task["assigned_to"]),
+                "task_approved",
+                "Задача принята",
+                f"Задача «{task['title']}» принята проверяющим.",
+                {"task_id": int(task_id)},
             )
             action = "TASK_APPROVED"
         else:
             if not payload.comment or not payload.comment.strip():
-                raise HTTPException(status_code=400, detail="Для доработки нужен комментарий администратора")
+                raise HTTPException(status_code=400, detail="Для доработки нужен комментарий проверяющего")
             review_comment = payload.comment.strip()
             conn.execute(
                 """
@@ -564,8 +860,16 @@ def review_task(task_id: int, payload: TaskReviewPayload, request: Request, user
                 from_status="pending_review",
                 to_status="rework",
                 comment=review_comment,
-                metadata={"source": "admin_review", "assigned_to": int(task["assigned_to"])},
+                metadata={"source": "task_acceptance", "assigned_to": int(task["assigned_to"])},
                 created_at=review_ts,
+            )
+            _notify_user(
+                conn,
+                int(task["assigned_to"]),
+                "task_rework",
+                "Задача возвращена на доработку",
+                f"Задача «{task['title']}» возвращена: {review_comment}",
+                {"task_id": int(task_id)},
             )
             action = "TASK_RETURNED_FOR_REWORK"
 
@@ -763,14 +1067,15 @@ def review_task_request(request_id: int, payload: TaskRequestDecisionPayload, re
         if payload.approve:
             conn.execute(
                 """
-                INSERT INTO tasks (title, description, assigned_to, created_by, priority, status, due_date, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'new', ?, ?, ?)
+                INSERT INTO tasks (title, description, assigned_to, created_by, acceptor_user_id, priority, status, due_date, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
                 """,
                 (
                     row["title"],
                     row["description"],
                     row["target_user_id"],
                     user["id"],
+                    row["requester_id"],
                     row["priority"],
                     row["due_date"],
                     now_ts,
@@ -801,7 +1106,7 @@ def review_task_request(request_id: int, payload: TaskRequestDecisionPayload, re
                 int(row["requester_id"]),
                 "task_request_approved",
                 "Запрос на задачу подтвержден",
-                f"Запрос «{row['title']}» подтвержден администратором.",
+                f"Запрос «{row['title']}» подтвержден. Вы назначены проверяющим выполнения задачи.",
                 {"request_id": int(request_id), "task_id": int(new_task_id)},
             )
             _notify_user(

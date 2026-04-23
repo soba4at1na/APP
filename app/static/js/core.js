@@ -1,6 +1,7 @@
 const TOKEN_KEY = 'cw_session_token';
 const LAST_VIEW_KEY = 'cw_last_view';
 const LAST_USERNAME_KEY = 'cw_last_username';
+const VIEW_HASH_PREFIX = '#view=';
 
 const E = {
   loginScreen: document.getElementById('login-screen'),
@@ -65,8 +66,10 @@ const E = {
   taskTitle: document.getElementById('task-title'),
   taskDescription: document.getElementById('task-description'),
   taskAssignee: document.getElementById('task-assignee'),
+  taskAssigneeLoad: document.getElementById('task-assignee-load'),
   taskPriority: document.getElementById('task-priority'),
   taskDue: document.getElementById('task-due'),
+  taskWorkloadPanel: document.getElementById('task-workload-panel'),
   taskList: document.getElementById('task-list'),
   taskFilterUserWrap: document.getElementById('task-filter-user-wrap'),
   taskFilterUser: document.getElementById('task-filter-user'),
@@ -77,6 +80,7 @@ const E = {
   taskArchivedToggle: document.getElementById('task-archived-toggle'),
   taskRequestForm: document.getElementById('task-request-form'),
   taskRequestTarget: document.getElementById('task-request-target'),
+  taskRequestTargetLoad: document.getElementById('task-request-target-load'),
   taskRequestTitle: document.getElementById('task-request-title'),
   taskRequestDescription: document.getElementById('task-request-description'),
   taskRequestPriority: document.getElementById('task-request-priority'),
@@ -84,6 +88,41 @@ const E = {
   taskRequestFilterStatus: document.getElementById('task-request-filter-status'),
   taskRequestRefresh: document.getElementById('task-request-refresh'),
   taskRequestList: document.getElementById('task-request-list'),
+  reportsRefresh: document.getElementById('reports-refresh'),
+  reportsPeriod: document.getElementById('reports-period'),
+  reportsExportJson: document.getElementById('reports-export-json'),
+  reportsExportPdf: document.getElementById('reports-export-pdf'),
+  reportsSummary: document.getElementById('reports-summary'),
+  reportsStatus: document.getElementById('reports-status'),
+  reportsPriority: document.getElementById('reports-priority'),
+  reportsDepartments: document.getElementById('reports-departments'),
+  reportsEmployees: document.getElementById('reports-employees'),
+  reportsTrend: document.getElementById('reports-trend'),
+  reportsMonthly: document.getElementById('reports-monthly'),
+  reportsKanban: document.getElementById('reports-kanban'),
+  reportsSla: document.getElementById('reports-sla'),
+  reportsPlanFact: document.getElementById('reports-planfact'),
+  reportsCapacity: document.getElementById('reports-capacity'),
+  reportsGoals: document.getElementById('reports-goals'),
+  reportsRisks: document.getElementById('reports-risks'),
+  goalForm: document.getElementById('goal-form'),
+  goalTitle: document.getElementById('goal-title'),
+  goalDescription: document.getElementById('goal-description'),
+  goalOwner: document.getElementById('goal-owner'),
+  goalStatus: document.getElementById('goal-status'),
+  goalTarget: document.getElementById('goal-target'),
+  goalCurrent: document.getElementById('goal-current'),
+  goalPeriodStart: document.getElementById('goal-period-start'),
+  goalPeriodEnd: document.getElementById('goal-period-end'),
+  riskForm: document.getElementById('risk-form'),
+  riskTask: document.getElementById('risk-task'),
+  riskTitle: document.getElementById('risk-title'),
+  riskDescription: document.getElementById('risk-description'),
+  riskOwner: document.getElementById('risk-owner'),
+  riskStatus: document.getElementById('risk-status'),
+  riskProbability: document.getElementById('risk-probability'),
+  riskImpact: document.getElementById('risk-impact'),
+  riskDeadline: document.getElementById('risk-deadline'),
   docForm: document.getElementById('doc-form'),
   docTitle: document.getElementById('doc-title'),
   docUrl: document.getElementById('doc-url'),
@@ -223,12 +262,18 @@ const state = {
   notifications: [],
   notificationsUnread: 0,
   taskHistoryCache: {},
+  taskWorkloadByUser: {},
+  taskDepartmentsLoad: [],
+  reportsData: null,
+  reportsManagementData: null,
+  reportsPeriod: 'week',
   liveUpdatesTimer: null,
   liveUpdatesBusy: false,
   inactivityTimer: null,
   inactivityBound: false,
   lastUserActivityTs: 0,
   reauthRequired: false,
+  historyBound: false,
 };
 
 const ROLE_LABELS = {
@@ -379,6 +424,45 @@ function toast(text, bad = false) {
   E.toast.style.background = bad ? '#9b1f1f' : '#202d3a';
   E.toast.classList.add('show');
   setTimeout(() => E.toast.classList.remove('show'), 2200);
+}
+
+function securityRuleLabel(rule) {
+  const map = {
+    card_number: 'номер карты',
+    card_like_number: 'номер карты (похожий формат)',
+    phone: 'телефон',
+    email: 'email',
+    passport_ru: 'паспорт',
+    inn_like: 'ИНН',
+    sensitive_keyword: 'чувствительные ключевые слова',
+    pii_combo_medium: 'комбинация персональных данных',
+    pii_combo_high: 'критичная комбинация персональных данных',
+  };
+  return map[String(rule || '')] || String(rule || 'сигнатура');
+}
+
+function showSecurityMonitorFeedback(response, contextLabel = 'операция') {
+  const monitor = response?.security_monitor;
+  if (!monitor) return;
+  const decision = String(monitor.decision || 'allow');
+  const score = Number(monitor.score || 0);
+  const findings = Array.isArray(monitor.findings) ? monitor.findings : [];
+  if (decision === 'allow') return;
+
+  const topRules = Array.from(
+    new Set(
+      findings
+        .slice(0, 3)
+        .map((f) => securityRuleLabel(f?.rule))
+        .filter(Boolean),
+    ),
+  );
+  const top = topRules.length ? `: ${topRules.join(', ')}` : '';
+  if (decision === 'warn') {
+    toast(`DLP: предупреждение (${contextLabel}, score=${score})${top}`);
+    return;
+  }
+  toast(`DLP: действие заблокировано (${contextLabel}, score=${score})${top}`, true);
 }
 
 function esc(v) {
@@ -549,7 +633,90 @@ function isValidDueDateLocal(value) {
 }
 
 function isSecurityView(viewId) {
-  return ['security', 'security-monitor', 'threat-feeds', 'integrity', 'security-audit'].includes(viewId);
+  return ['security', 'audit', 'security-monitor', 'threat-feeds', 'integrity', 'security-audit'].includes(viewId);
+}
+
+function currentHashView() {
+  const raw = String(window.location.hash || '');
+  if (!raw.startsWith(VIEW_HASH_PREFIX)) return '';
+  try {
+    return decodeURIComponent(raw.slice(VIEW_HASH_PREFIX.length)).trim();
+  } catch {
+    return raw.slice(VIEW_HASH_PREFIX.length).trim();
+  }
+}
+
+function allKnownViews() {
+  const known = new Set();
+  document.querySelectorAll('.view').forEach((el) => {
+    const id = String(el.id || '');
+    if (id.startsWith('view-')) known.add(id.slice(5));
+  });
+  return known;
+}
+
+function navViewSet() {
+  const allowed = new Set();
+  navItems().forEach((item) => {
+    if (item.children?.length) {
+      item.children.forEach((child) => allowed.add(child.id));
+      return;
+    }
+    allowed.add(item.id);
+  });
+  return allowed;
+}
+
+function allowedViews() {
+  const allowed = navViewSet();
+  // Доп. экраны, которые открываются из действий и ссылок.
+  if (state.user) {
+    allowed.add('public-profile');
+  }
+  return allowed;
+}
+
+function canOpenView(view) {
+  const v = String(view || '').trim();
+  if (!v) return false;
+  if (!allKnownViews().has(v)) return false;
+  if (v === 'public-profile' && !String(E.publicProfileCard?.innerHTML || '').trim()) return false;
+  return allowedViews().has(v);
+}
+
+function normalizeTargetView(view, fallback = 'wall') {
+  const candidate = String(view || '').trim();
+  if (canOpenView(candidate)) return candidate;
+  if (canOpenView(fallback)) return fallback;
+  const first = Array.from(allowedViews())[0];
+  return first || 'wall';
+}
+
+function writeViewToHistory(view, replace = false) {
+  if (!window?.history) return;
+  const v = String(view || '').trim();
+  if (!v) return;
+  const urlHash = `${VIEW_HASH_PREFIX}${encodeURIComponent(v)}`;
+  if (replace) {
+    window.history.replaceState({ view: v }, '', urlHash);
+    return;
+  }
+  const currentStateView = String(window.history.state?.view || '');
+  const currentHash = String(window.location.hash || '');
+  if (currentStateView === v && currentHash === urlHash) return;
+  window.history.pushState({ view: v }, '', urlHash);
+}
+
+function bindBrowserHistory() {
+  if (state.historyBound) return;
+  window.addEventListener('popstate', async (event) => {
+    if (!state.user || state.user.force_password_change) return;
+    const stateView = String(event.state?.view || '').trim();
+    const hashView = currentHashView();
+    const target = normalizeTargetView(stateView || hashView || state.view || getLastView() || 'wall');
+    await setView(target, { history: 'none' });
+  });
+  state.historyBound = true;
 }
 
 function navItems() {
@@ -562,18 +729,19 @@ function navItems() {
     { id: 'org', label: 'Структура' },
     { id: 'tasks', label: 'Задачи' },
     ...(state.user.is_org_head || state.user.role === 'admin' ? [{ id: 'task-requests', label: 'Запросы задач' }] : []),
+    ...(state.user.is_org_head || state.user.role === 'admin' ? [{ id: 'reports', label: 'Отчетность' }] : []),
     { id: 'docs', label: 'Документы' },
     { id: 'friends', label: 'Друзья' },
     { id: 'notifications', label: 'Уведомления' },
   ];
   if (state.user.role === 'admin') {
     base.push({ id: 'users', label: 'Пользователи' });
-    base.push({ id: 'audit', label: 'Журнал' });
     base.push({
       id: 'security',
       label: 'Безопасность',
       children: [
         { id: 'security', label: 'Политики и сессии' },
+        { id: 'audit', label: 'Журнал' },
         { id: 'security-monitor', label: 'Монитор ИБ' },
         { id: 'threat-feeds', label: 'Базы угроз' },
         { id: 'integrity', label: 'Контроль целостности' },
@@ -656,32 +824,43 @@ function renderOptionsModal() {
   });
 }
 
-async function setView(view) {
+async function setView(view, options = {}) {
+  const historyMode = options.history || 'push'; // push | replace | none
+  const fallbackView = state.user?.force_password_change ? 'profile' : 'wall';
+  const targetView = normalizeTargetView(view, fallbackView);
   closeTransientOverlays();
-  if (!isSecurityView(view)) state.securityMenuOpen = false;
-  state.view = view;
-  if (!state.user?.force_password_change) setLastView(view);
+  if (!isSecurityView(targetView)) state.securityMenuOpen = false;
+  else if (targetView !== 'security') state.securityMenuOpen = true;
+  state.view = targetView;
+  if (!state.user?.force_password_change && navViewSet().has(targetView)) {
+    setLastView(targetView);
+  }
   document.querySelectorAll('.view').forEach((x) => x.classList.add('hidden'));
-  const target = document.getElementById(`view-${view}`);
+  const target = document.getElementById(`view-${targetView}`);
   if (target) target.classList.remove('hidden');
-  E.postSearch.classList.toggle('hidden', view !== 'wall');
+  E.postSearch.classList.toggle('hidden', targetView !== 'wall');
   renderNav();
 
-  if (view === 'wall') await loadWall();
-  if (view === 'profile') await loadProfile();
-  if (view === 'org') await loadOrgStructure();
-  if (view === 'tasks') await loadTasks();
-  if (view === 'task-requests') await loadTaskRequests();
-  if (view === 'docs') await loadDocs();
-  if (view === 'friends') await loadFriends();
-  if (view === 'notifications') await loadNotificationsPage();
-  if (view === 'users') await loadUsers();
-  if (view === 'audit') await loadAudit();
-  if (view === 'security') await loadSecurity();
-  if (view === 'security-monitor') await loadSecurityMonitorTab();
-  if (view === 'threat-feeds') await loadThreatFeedsTab();
-  if (view === 'integrity') await loadIntegrityTab();
-  if (view === 'security-audit') await loadSecurityAuditTab();
+  if (targetView === 'wall') await loadWall();
+  if (targetView === 'profile') await loadProfile();
+  if (targetView === 'org') await loadOrgStructure();
+  if (targetView === 'tasks') await loadTasks();
+  if (targetView === 'task-requests') await loadTaskRequests();
+  if (targetView === 'reports') await loadReports();
+  if (targetView === 'docs') await loadDocs();
+  if (targetView === 'friends') await loadFriends();
+  if (targetView === 'notifications') await loadNotificationsPage();
+  if (targetView === 'users') await loadUsers();
+  if (targetView === 'audit') await loadAudit();
+  if (targetView === 'security') await loadSecurity();
+  if (targetView === 'security-monitor') await loadSecurityMonitorTab();
+  if (targetView === 'threat-feeds') await loadThreatFeedsTab();
+  if (targetView === 'integrity') await loadIntegrityTab();
+  if (targetView === 'security-audit') await loadSecurityAuditTab();
+  if (!state.user?.force_password_change) {
+    if (historyMode === 'replace') writeViewToHistory(targetView, true);
+    else if (historyMode === 'push') writeViewToHistory(targetView, false);
+  }
   if (!state.user?.force_password_change) {
     await refreshNavBadges();
     await loadNotifications();
