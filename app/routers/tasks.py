@@ -12,7 +12,10 @@ from app.schemas import (
     TaskCreatePayload,
     TaskRequestCreatePayload,
     TaskRequestDecisionPayload,
+    TaskRequestUpdatePayload,
     TaskReviewPayload,
+    TaskTemplateCreatePayload,
+    TaskTemplateUpdatePayload,
     TaskUpdatePayload,
 )
 
@@ -97,7 +100,9 @@ def _workload_by_user_ids(conn, user_ids: list[int]) -> dict[int, dict]:
             SUM(CASE WHEN status = 'pending_review' THEN 1 ELSE 0 END) AS pending_review_tasks,
             SUM(CASE WHEN status = 'overdue' THEN 1 ELSE 0 END) AS overdue_tasks,
             SUM(CASE WHEN status IN ('new','in_progress','pending_review','rework','overdue') THEN 1 ELSE 0 END) AS open_total,
-            SUM(CASE WHEN status IN ('new','in_progress','pending_review','rework','overdue') AND priority = 'high' THEN 1 ELSE 0 END) AS high_priority_open
+            SUM(CASE WHEN status IN ('new','in_progress','pending_review','rework','overdue') AND priority = 'high' THEN 1 ELSE 0 END) AS high_priority_open,
+            COALESCE(SUM(CASE WHEN status IN ('new','in_progress','pending_review','rework','overdue') THEN estimate_hours ELSE 0 END), 0) AS estimate_open_hours,
+            COALESCE(SUM(CASE WHEN status IN ('new','in_progress','pending_review','rework','overdue') THEN spent_hours ELSE 0 END), 0) AS spent_open_hours
         FROM tasks
         WHERE assigned_to IN ({placeholders})
         GROUP BY assigned_to
@@ -111,6 +116,8 @@ def _workload_by_user_ids(conn, user_ids: list[int]) -> dict[int, dict]:
             "overdue_tasks": 0,
             "open_total": 0,
             "high_priority_open": 0,
+            "estimate_open_hours": 0.0,
+            "spent_open_hours": 0.0,
         }
         for uid in user_ids
     }
@@ -122,6 +129,8 @@ def _workload_by_user_ids(conn, user_ids: list[int]) -> dict[int, dict]:
             "overdue_tasks": int(row["overdue_tasks"] or 0),
             "open_total": int(row["open_total"] or 0),
             "high_priority_open": int(row["high_priority_open"] or 0),
+            "estimate_open_hours": round(float(row["estimate_open_hours"] or 0), 1),
+            "spent_open_hours": round(float(row["spent_open_hours"] or 0), 1),
         }
     return result
 
@@ -194,11 +203,73 @@ def _task_event_for_status_change(prev_status: str, next_status: str, actor_role
     return "status_changed"
 
 
+def _validate_template_schedule(schedule_type: str, weekday: int | None, day_of_month: int | None) -> None:
+    if schedule_type == "weekly":
+        if weekday is None:
+            raise HTTPException(status_code=400, detail="Для еженедельного шаблона укажите день недели")
+        return
+    if schedule_type == "monthly":
+        if day_of_month is None:
+            raise HTTPException(status_code=400, detail="Для ежемесячного шаблона укажите день месяца")
+        return
+    raise HTTPException(status_code=400, detail="Некорректный тип расписания")
+
+
+def _create_task_from_template(
+    conn,
+    *,
+    template_row,
+    actor_user_id: int | None,
+    created_at_iso: str,
+    source: str,
+) -> int:
+    due_date = (datetime.fromisoformat(created_at_iso) + timedelta(days=2)).isoformat()
+    conn.execute(
+        """
+        INSERT INTO tasks (title, description, assigned_to, created_by, acceptor_user_id, priority, status, due_date, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
+        """,
+        (
+            template_row["title"],
+            template_row["description"],
+            template_row["assigned_to"],
+            template_row["created_by"],
+            template_row["created_by"],
+            template_row["priority"],
+            due_date,
+            created_at_iso,
+            created_at_iso,
+        ),
+    )
+    task_id = int(conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+    record_task_event(
+        conn,
+        task_id,
+        event_type="created",
+        changed_by=int(actor_user_id) if actor_user_id else int(template_row["created_by"]),
+        to_status="new",
+        comment="Задача создана вручную из шаблона" if source == "manual_run" else "Задача создана автоматически по шаблону",
+        metadata={"source": source, "template_id": int(template_row["id"])},
+        created_at=created_at_iso,
+    )
+    _notify_user(
+        conn,
+        int(template_row["assigned_to"]),
+        "task_recurring_created",
+        "Создана регулярная задача",
+        f"По шаблону создана задача «{template_row['title']}».",
+        {"task_id": int(task_id), "template_id": int(template_row["id"])},
+    )
+    return task_id
+
+
 @router.get("/api/tasks")
 def list_tasks(
     status: str | None = Query(default=None, pattern="^(new|in_progress|pending_review|done|archived|rework|overdue)$"),
     priority: str | None = Query(default=None, pattern="^(low|medium|high)$"),
     assigned_to: int | None = Query(default=None, ge=1),
+    acceptor_id: int | None = Query(default=None, ge=1),
+    department: str | None = Query(default=None),
     user=Depends(current_user),
 ) -> dict:
     process_all_automations()
@@ -248,17 +319,14 @@ def list_tasks(
             if assigned_to:
                 query += " AND tb.assigned_to = ?"
                 params.append(assigned_to)
+            if acceptor_id:
+                query += " AND tb.effective_acceptor_id = ?"
+                params.append(acceptor_id)
+            if department:
+                query += " AND COALESCE(ua.department, '') = ?"
+                params.append(department.strip())
             query += """
-                ORDER BY
-                    CASE tb.status
-                        WHEN 'new' THEN 1
-                        WHEN 'overdue' THEN 2
-                        WHEN 'in_progress' THEN 3
-                        WHEN 'pending_review' THEN 4
-                        WHEN 'rework' THEN 5
-                        ELSE 6
-                    END,
-                    tb.created_at DESC
+                ORDER BY tb.updated_at DESC, tb.id DESC
             """
             rows = conn.execute(query, tuple(params)).fetchall()
         else:
@@ -309,16 +377,12 @@ def list_tasks(
                 params.append(priority)
             if assigned_to and int(assigned_to) != int(user["id"]):
                 return {"items": []}
+            if acceptor_id and int(acceptor_id) != int(user["id"]):
+                return {"items": []}
+            if department and str((user["department"] or "")).strip() != str(department).strip():
+                return {"items": []}
             query += """
-                ORDER BY
-                    CASE tb.status
-                        WHEN 'new' THEN 1
-                        WHEN 'overdue' THEN 2
-                        WHEN 'in_progress' THEN 3
-                        WHEN 'rework' THEN 4
-                        ELSE 5
-                    END,
-                    tb.created_at DESC
+                ORDER BY tb.updated_at DESC, tb.id DESC
             """
             rows = conn.execute(query, tuple(params)).fetchall()
 
@@ -338,6 +402,8 @@ def list_tasks(
                 "priority": r["priority"],
                 "status": r["status"],
                 "due_date": r["due_date"],
+                "estimate_hours": float(r["estimate_hours"] or 0),
+                "spent_hours": float(r["spent_hours"] or 0),
                 "created_at": r["created_at"],
                 "executor_comment": r["executor_comment"] or "",
                 "review_comment": r["review_comment"] or "",
@@ -346,7 +412,10 @@ def list_tasks(
                 "can_edit": user["role"] == "admin" or r["assigned_to"] == user["id"],
                 "can_review": (
                     str(r["status"] or "") == "pending_review"
-                    and int(r["effective_acceptor_id"] or 0) == int(user["id"])
+                    and (
+                        int(r["effective_acceptor_id"] or 0) == int(user["id"])
+                        or str(user["role"]) == "admin"
+                    )
                 ),
             }
             for r in rows
@@ -369,7 +438,9 @@ def get_task_history(task_id: int, user=Depends(current_user)) -> dict:
             created_by=task["created_by"],
             acceptor_user_id=task["acceptor_user_id"],
         )
-        can_review = str(task["status"] or "") == "pending_review" and reviewer_id == int(user["id"])
+        can_review = str(task["status"] or "") == "pending_review" and (
+            reviewer_id == int(user["id"]) or str(user["role"]) == "admin"
+        )
         if user["role"] != "admin" and int(task["assigned_to"]) != int(user["id"]) and not can_review:
             raise HTTPException(status_code=403, detail="Нет прав на просмотр истории задачи")
         items = list_task_history(conn, int(task_id), limit=120)
@@ -479,6 +550,8 @@ def task_workload(user=Depends(current_user)) -> dict:
                     "overdue_tasks": int(wl.get("overdue_tasks", 0)),
                     "open_total": int(wl.get("open_total", 0)),
                     "high_priority_open": int(wl.get("high_priority_open", 0)),
+                    "estimate_open_hours": round(float(wl.get("estimate_open_hours", 0) or 0), 1),
+                    "spent_open_hours": round(float(wl.get("spent_open_hours", 0) or 0), 1),
                 },
             }
             items.append(entry)
@@ -545,27 +618,39 @@ def create_task(payload: TaskCreatePayload, request: Request, user=Depends(curre
         resource_id=None,
         ip_address=request.client.host if request.client else None,
         content_texts=[payload.title.strip(), payload.description.strip()],
-        metadata={"assigned_to": int(payload.assigned_to), "priority": payload.priority},
+        metadata={
+            "assigned_to": int(payload.assigned_to),
+            "priority": payload.priority,
+            "acceptor_user_id": int(payload.acceptor_user_id) if payload.acceptor_user_id else None,
+        },
     )
     with db_conn() as conn:
         assignee = conn.execute("SELECT id FROM users WHERE id = ? AND is_active = 1", (payload.assigned_to,)).fetchone()
         if not assignee:
             raise HTTPException(status_code=400, detail="Назначенный пользователь не найден")
+        acceptor_user_id = int(payload.acceptor_user_id) if payload.acceptor_user_id else int(user["id"])
+        acceptor = conn.execute("SELECT id FROM users WHERE id = ? AND is_active = 1", (acceptor_user_id,)).fetchone()
+        if not acceptor:
+            raise HTTPException(status_code=400, detail="Проверяющий не найден")
 
         ts = now_utc().isoformat()
         due_date = normalize_due_date(payload.due_date)
         conn.execute(
             """
-            INSERT INTO tasks (title, description, assigned_to, created_by, acceptor_user_id, priority, status, due_date, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
+            INSERT INTO tasks (
+                title, description, assigned_to, created_by, acceptor_user_id, priority, status,
+                estimate_hours, due_date, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)
             """,
             (
                 payload.title.strip(),
                 payload.description.strip(),
                 payload.assigned_to,
                 user["id"],
-                user["id"],
+                acceptor_user_id,
                 payload.priority,
+                float(payload.estimate_hours or 0),
                 due_date,
                 ts,
                 ts,
@@ -590,6 +675,15 @@ def create_task(payload: TaskCreatePayload, request: Request, user=Depends(curre
             f"Вам назначена задача «{payload.title.strip()}».",
             {"task_id": int(task_id), "priority": payload.priority},
         )
+        if int(acceptor_user_id) != int(payload.assigned_to):
+            _notify_user(
+                conn,
+                int(acceptor_user_id),
+                "task_acceptor_assigned",
+                "Вы назначены проверяющим по задаче",
+                f"Вы будете принимать задачу «{payload.title.strip()}».",
+                {"task_id": int(task_id), "assigned_to": int(payload.assigned_to)},
+            )
 
     audit_log(user["id"], "TASK_CREATED", payload.model_dump(), request.client.host if request.client else None)
     process_all_automations()
@@ -619,7 +713,7 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             """
             SELECT
                 id, title, description, assigned_to, created_by, priority, status,
-                due_date, executor_comment, review_comment, updated_at, acceptor_user_id
+                due_date, estimate_hours, spent_hours, executor_comment, review_comment, updated_at, acceptor_user_id
             FROM tasks
             WHERE id = ?
             """,
@@ -641,10 +735,13 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             "priority",
             "status",
             "assigned_to",
+            "acceptor_user_id",
             "due_date",
+            "estimate_hours",
+            "spent_hours",
             "review_comment",
             "executor_comment",
-        } if user["role"] == "admin" else allowed_for_employee
+        } if user["role"] == "admin" else {*(allowed_for_employee), "spent_hours"}
 
         target_status = raw_payload.get("status")
         if user["role"] != "admin" and target_status == "pending_review":
@@ -659,12 +756,16 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             if field in {"title", "description", "review_comment", "executor_comment"}:
                 value = value.strip()
             if field == "status" and user["role"] != "admin":
-                if value not in {"in_progress", "pending_review"}:
-                    raise HTTPException(status_code=400, detail="Сотрудник может отправлять задачу только в работу или на проверку")
+                if value not in {"in_progress", "pending_review", "overdue"}:
+                    raise HTTPException(status_code=400, detail="Сотрудник может переводить задачу только в работу, просрочку или на проверку")
             if field == "assigned_to":
                 assignee = conn.execute("SELECT id FROM users WHERE id = ? AND is_active = 1", (value,)).fetchone()
                 if not assignee:
                     raise HTTPException(status_code=400, detail="Назначенный пользователь не найден")
+            if field == "acceptor_user_id":
+                acceptor = conn.execute("SELECT id FROM users WHERE id = ? AND is_active = 1", (value,)).fetchone()
+                if not acceptor:
+                    raise HTTPException(status_code=400, detail="Проверяющий не найден")
             if field == "due_date":
                 value = normalize_due_date(value)
                 updates.append("deadline_reminded_at = NULL")
@@ -688,7 +789,7 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             """
             SELECT
                 id, title, description, assigned_to, created_by, priority, status,
-                due_date, executor_comment, review_comment, acceptor_user_id
+                due_date, estimate_hours, spent_hours, executor_comment, review_comment, acceptor_user_id
             FROM tasks
             WHERE id = ?
             """,
@@ -760,6 +861,48 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
                 metadata={"from_due_date": task["due_date"], "to_due_date": updated_task["due_date"]},
                 created_at=update_ts,
             )
+        if int(task["acceptor_user_id"] or 0) != int(updated_task["acceptor_user_id"] or 0):
+            record_task_event(
+                conn,
+                int(task_id),
+                event_type="updated",
+                changed_by=int(user["id"]),
+                comment="Изменен проверяющий задачи",
+                metadata={
+                    "from_acceptor_user_id": int(task["acceptor_user_id"] or 0),
+                    "to_acceptor_user_id": int(updated_task["acceptor_user_id"] or 0),
+                },
+                created_at=update_ts,
+            )
+            if int(updated_task["acceptor_user_id"] or 0) > 0:
+                _notify_user(
+                    conn,
+                    int(updated_task["acceptor_user_id"]),
+                    "task_acceptor_assigned",
+                    "Вы назначены проверяющим по задаче",
+                    f"Вы будете принимать задачу «{updated_task['title']}».",
+                    {"task_id": int(task_id), "assigned_to": int(updated_task["assigned_to"])},
+                )
+        if float(task["estimate_hours"] or 0) != float(updated_task["estimate_hours"] or 0):
+            record_task_event(
+                conn,
+                int(task_id),
+                event_type="updated",
+                changed_by=int(user["id"]),
+                comment=f"Плановая оценка изменена: {float(task['estimate_hours'] or 0):.1f}ч -> {float(updated_task['estimate_hours'] or 0):.1f}ч",
+                metadata={"from_estimate_hours": float(task["estimate_hours"] or 0), "to_estimate_hours": float(updated_task["estimate_hours"] or 0)},
+                created_at=update_ts,
+            )
+        if float(task["spent_hours"] or 0) != float(updated_task["spent_hours"] or 0):
+            record_task_event(
+                conn,
+                int(task_id),
+                event_type="updated",
+                changed_by=int(user["id"]),
+                comment=f"Фактическое время обновлено: {float(updated_task['spent_hours'] or 0):.1f}ч",
+                metadata={"from_spent_hours": float(task["spent_hours"] or 0), "to_spent_hours": float(updated_task["spent_hours"] or 0)},
+                created_at=update_ts,
+            )
 
         if (task["executor_comment"] or "").strip() != (updated_task["executor_comment"] or "").strip() and prev_status == next_status:
             record_task_event(
@@ -794,8 +937,8 @@ def review_task(task_id: int, payload: TaskReviewPayload, request: Request, user
             created_by=task["created_by"],
             acceptor_user_id=task["acceptor_user_id"],
         )
-        if int(user["id"]) != reviewer_id:
-            raise HTTPException(status_code=403, detail="Проверку задачи может выполнять только постановщик задачи")
+        if int(user["id"]) != reviewer_id and str(user["role"]) != "admin":
+            raise HTTPException(status_code=403, detail="Проверку задачи может выполнять назначенный проверяющий или администратор")
 
         review_ts = now_utc().isoformat()
         if payload.approve:
@@ -945,6 +1088,7 @@ def list_task_requests(
                 "title": r["title"],
                 "description": r["description"],
                 "priority": r["priority"],
+                "estimate_hours": float(r["estimate_hours"] or 0),
                 "due_date": r["due_date"],
                 "status": r["status"],
                 "decision_comment": r["decision_comment"] or "",
@@ -954,10 +1098,187 @@ def list_task_requests(
                 "decided_at": r["decided_at"],
                 "created_at": r["created_at"],
                 "can_review": user["role"] == "admin" and r["status"] == "pending",
+                "can_edit": int(r["requester_id"]) == int(user["id"]) and r["status"] == "pending",
+                "can_cancel": int(r["requester_id"]) == int(user["id"]) and r["status"] == "pending",
             }
             for r in rows
         ]
     }
+
+
+@router.get("/api/task-templates")
+def list_task_templates(user=Depends(current_user)) -> dict:
+    require_admin(user)
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                tt.*,
+                ua.full_name AS assigned_name,
+                ua.username AS assigned_username,
+                uc.full_name AS creator_name,
+                uc.username AS creator_username
+            FROM task_templates tt
+            JOIN users ua ON ua.id = tt.assigned_to
+            JOIN users uc ON uc.id = tt.created_by
+            ORDER BY tt.is_active DESC, tt.updated_at DESC, tt.id DESC
+            """
+        ).fetchall()
+    return {
+        "items": [
+            {
+                "id": int(r["id"]),
+                "title": r["title"],
+                "description": r["description"],
+                "assigned_to": int(r["assigned_to"]),
+                "assigned_name": r["assigned_name"],
+                "assigned_username": r["assigned_username"],
+                "created_by": int(r["created_by"]),
+                "creator_name": r["creator_name"],
+                "creator_username": r["creator_username"],
+                "priority": r["priority"],
+                "schedule_type": r["schedule_type"],
+                "weekday": r["weekday"],
+                "day_of_month": r["day_of_month"],
+                "due_hour": int(r["due_hour"] or 12),
+                "is_active": bool(r["is_active"]),
+                "last_period_key": r["last_period_key"] or "",
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/api/task-templates")
+def create_task_template(payload: TaskTemplateCreatePayload, request: Request, user=Depends(current_user)) -> dict:
+    require_admin(user)
+    _validate_template_schedule(payload.schedule_type, payload.weekday, payload.day_of_month)
+    with db_conn() as conn:
+        assignee = conn.execute("SELECT id FROM users WHERE id = ? AND is_active = 1", (int(payload.assigned_to),)).fetchone()
+        if not assignee:
+            raise HTTPException(status_code=400, detail="Исполнитель шаблона не найден")
+        ts = now_utc().isoformat()
+        conn.execute(
+            """
+            INSERT INTO task_templates (
+                title, description, assigned_to, created_by, priority, schedule_type, weekday, day_of_month,
+                due_hour, is_active, last_period_key, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            """,
+            (
+                payload.title.strip(),
+                payload.description.strip(),
+                int(payload.assigned_to),
+                int(user["id"]),
+                payload.priority,
+                payload.schedule_type,
+                int(payload.weekday) if payload.weekday is not None else None,
+                int(payload.day_of_month) if payload.day_of_month is not None else None,
+                int(payload.due_hour),
+                1 if payload.is_active else 0,
+                ts,
+                ts,
+            ),
+        )
+        template_id = int(conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+    audit_log(
+        int(user["id"]),
+        "TASK_TEMPLATE_CREATED",
+        {"template_id": template_id, **payload.model_dump()},
+        request.client.host if request.client else None,
+    )
+    return {"message": "Шаблон создан", "template_id": template_id}
+
+
+@router.patch("/api/task-templates/{template_id}")
+def update_task_template(template_id: int, payload: TaskTemplateUpdatePayload, request: Request, user=Depends(current_user)) -> dict:
+    require_admin(user)
+    raw = payload.model_dump()
+    with db_conn() as conn:
+        row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (int(template_id),)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Шаблон не найден")
+
+        merged_schedule_type = raw.get("schedule_type") or row["schedule_type"]
+        merged_weekday = raw.get("weekday") if raw.get("weekday") is not None else row["weekday"]
+        merged_day_of_month = raw.get("day_of_month") if raw.get("day_of_month") is not None else row["day_of_month"]
+        _validate_template_schedule(str(merged_schedule_type), merged_weekday, merged_day_of_month)
+
+        updates: list[str] = []
+        params: list[object] = []
+        for field, value in raw.items():
+            if value is None:
+                continue
+            if field in {"title", "description"}:
+                value = str(value).strip()
+            if field == "assigned_to":
+                assignee = conn.execute("SELECT id FROM users WHERE id = ? AND is_active = 1", (int(value),)).fetchone()
+                if not assignee:
+                    raise HTTPException(status_code=400, detail="Исполнитель шаблона не найден")
+            if field == "is_active":
+                value = 1 if bool(value) else 0
+            updates.append(f"{field} = ?")
+            params.append(value)
+
+        if not updates:
+            raise HTTPException(status_code=400, detail="Нет данных для обновления")
+
+        updates.append("updated_at = ?")
+        params.append(now_utc().isoformat())
+        params.append(int(template_id))
+        conn.execute(f"UPDATE task_templates SET {', '.join(updates)} WHERE id = ?", tuple(params))
+
+    audit_log(
+        int(user["id"]),
+        "TASK_TEMPLATE_UPDATED",
+        {"template_id": int(template_id), **raw},
+        request.client.host if request.client else None,
+    )
+    return {"message": "Шаблон обновлен"}
+
+
+@router.post("/api/task-templates/{template_id}/run")
+def run_task_template_now(template_id: int, request: Request, user=Depends(current_user)) -> dict:
+    require_admin(user)
+    with db_conn() as conn:
+        row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (int(template_id),)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Шаблон не найден")
+        ts = now_utc().isoformat()
+        task_id = _create_task_from_template(
+            conn,
+            template_row=row,
+            actor_user_id=int(user["id"]),
+            created_at_iso=ts,
+            source="manual_run",
+        )
+    audit_log(
+        int(user["id"]),
+        "TASK_TEMPLATE_RUN_MANUAL",
+        {"template_id": int(template_id), "task_id": int(task_id)},
+        request.client.host if request.client else None,
+    )
+    process_all_automations()
+    return {"message": "Задача создана из шаблона", "task_id": int(task_id)}
+
+
+@router.delete("/api/task-templates/{template_id}")
+def delete_task_template(template_id: int, request: Request, user=Depends(current_user)) -> dict:
+    require_admin(user)
+    with db_conn() as conn:
+        deleted = conn.execute("DELETE FROM task_templates WHERE id = ?", (int(template_id),))
+        if deleted.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Шаблон не найден")
+    audit_log(
+        int(user["id"]),
+        "TASK_TEMPLATE_DELETED",
+        {"template_id": int(template_id)},
+        request.client.host if request.client else None,
+    )
+    return {"message": "Шаблон удален"}
 
 
 @router.post("/api/task-requests")
@@ -992,10 +1313,10 @@ def create_task_request(payload: TaskRequestCreatePayload, request: Request, use
         conn.execute(
             """
             INSERT INTO task_requests (
-                requester_id, target_user_id, title, description, priority, due_date,
+                requester_id, target_user_id, title, description, priority, estimate_hours, due_date,
                 status, decision_comment, decided_by, decided_at, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, 'pending', '', NULL, NULL, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', NULL, NULL, ?, ?)
             """,
             (
                 user["id"],
@@ -1003,6 +1324,7 @@ def create_task_request(payload: TaskRequestCreatePayload, request: Request, use
                 payload.title.strip(),
                 payload.description.strip(),
                 payload.priority,
+                float(payload.estimate_hours or 0),
                 normalize_due_date(payload.due_date),
                 ts,
                 ts,
@@ -1028,11 +1350,106 @@ def create_task_request(payload: TaskRequestCreatePayload, request: Request, use
             "target_user_id": payload.target_user_id,
             "title": payload.title.strip(),
             "priority": payload.priority,
+            "estimate_hours": float(payload.estimate_hours or 0),
         },
         request.client.host if request.client else None,
     )
     process_all_automations()
     return {"message": "Запрос на постановку задачи отправлен администратору", "security_monitor": monitor_result}
+
+
+@router.patch("/api/task-requests/{request_id}")
+def update_task_request(request_id: int, payload: TaskRequestUpdatePayload, request: Request, user=Depends(current_user)) -> dict:
+    raw = payload.model_dump()
+    with db_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT id, requester_id, target_user_id, title, description, priority, estimate_hours, due_date, status
+            FROM task_requests
+            WHERE id = ?
+            """,
+            (request_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Запрос не найден")
+        if row["status"] != "pending":
+            raise HTTPException(status_code=400, detail="Можно редактировать только ожидающие запросы")
+        if int(row["requester_id"]) != int(user["id"]):
+            raise HTTPException(status_code=403, detail="Редактировать запрос может только его инициатор")
+        if user["role"] == "admin":
+            raise HTTPException(status_code=400, detail="Администратору недоступно редактирование запроса")
+
+        updates: list[str] = []
+        params: list[object] = []
+        target_user_id = row["target_user_id"]
+        if raw.get("target_user_id") is not None:
+            target_user_id = int(raw["target_user_id"])
+            target = conn.execute("SELECT id, is_active FROM users WHERE id = ?", (target_user_id,)).fetchone()
+            if not target or int(target["is_active"]) != 1:
+                raise HTTPException(status_code=400, detail="Исполнитель не найден")
+            if not _requester_can_target(conn, int(user["id"]), target_user_id):
+                raise HTTPException(status_code=403, detail="Можно выбрать только сотрудника своего подразделения")
+            updates.append("target_user_id = ?")
+            params.append(target_user_id)
+
+        if raw.get("title") is not None:
+            updates.append("title = ?")
+            params.append(str(raw["title"]).strip())
+        if raw.get("description") is not None:
+            updates.append("description = ?")
+            params.append(str(raw["description"]).strip())
+        if raw.get("priority") is not None:
+            updates.append("priority = ?")
+            params.append(raw["priority"])
+        if raw.get("estimate_hours") is not None:
+            updates.append("estimate_hours = ?")
+            params.append(float(raw["estimate_hours"] or 0))
+        if "due_date" in raw and raw["due_date"] is not None:
+            updates.append("due_date = ?")
+            params.append(normalize_due_date(raw["due_date"]))
+
+        if not updates:
+            raise HTTPException(status_code=400, detail="Нет данных для обновления")
+
+        ts = now_utc().isoformat()
+        updates.append("updated_at = ?")
+        params.append(ts)
+        params.append(int(request_id))
+        conn.execute(f"UPDATE task_requests SET {', '.join(updates)} WHERE id = ?", tuple(params))
+
+    audit_log(
+        int(user["id"]),
+        "TASK_REQUEST_UPDATED",
+        {"request_id": int(request_id), **raw},
+        request.client.host if request.client else None,
+    )
+    process_all_automations()
+    return {"message": "Запрос обновлен"}
+
+
+@router.delete("/api/task-requests/{request_id}")
+def cancel_task_request(request_id: int, request: Request, user=Depends(current_user)) -> dict:
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT id, requester_id, status, title FROM task_requests WHERE id = ?",
+            (request_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Запрос не найден")
+        if row["status"] != "pending":
+            raise HTTPException(status_code=400, detail="Можно отменить только ожидающий запрос")
+        if int(row["requester_id"]) != int(user["id"]):
+            raise HTTPException(status_code=403, detail="Отменять запрос может только его инициатор")
+        conn.execute("DELETE FROM task_requests WHERE id = ?", (int(request_id),))
+
+    audit_log(
+        int(user["id"]),
+        "TASK_REQUEST_CANCELED",
+        {"request_id": int(request_id), "title": row["title"]},
+        request.client.host if request.client else None,
+    )
+    process_all_automations()
+    return {"message": "Запрос отменен"}
 
 
 @router.post("/api/task-requests/{request_id}/review")
@@ -1050,7 +1467,7 @@ def review_task_request(request_id: int, payload: TaskRequestDecisionPayload, re
     with db_conn() as conn:
         row = conn.execute(
             """
-            SELECT id, requester_id, target_user_id, title, description, priority, due_date, status
+            SELECT id, requester_id, target_user_id, title, description, priority, estimate_hours, due_date, status
             FROM task_requests
             WHERE id = ?
             """,
@@ -1067,8 +1484,11 @@ def review_task_request(request_id: int, payload: TaskRequestDecisionPayload, re
         if payload.approve:
             conn.execute(
                 """
-                INSERT INTO tasks (title, description, assigned_to, created_by, acceptor_user_id, priority, status, due_date, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
+                INSERT INTO tasks (
+                    title, description, assigned_to, created_by, acceptor_user_id, priority,
+                    status, estimate_hours, due_date, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)
                 """,
                 (
                     row["title"],
@@ -1077,6 +1497,7 @@ def review_task_request(request_id: int, payload: TaskRequestDecisionPayload, re
                     user["id"],
                     row["requester_id"],
                     row["priority"],
+                    float(row["estimate_hours"] or 0),
                     row["due_date"],
                     now_ts,
                     now_ts,

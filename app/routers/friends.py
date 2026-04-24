@@ -58,10 +58,21 @@ def get_public_profile(user_id: int, user=Depends(current_user)) -> dict:
                 u.id,
                 u.username,
                 u.full_name,
+                u.role,
                 u.position,
                 u.department,
                 u.org_unit_id,
                 ou.name AS org_unit_name,
+                (
+                    SELECT COUNT(*)
+                    FROM org_units ouh
+                    WHERE ouh.head_user_id = u.id
+                ) AS headed_units_count,
+                (
+                    SELECT GROUP_CONCAT(ouh.name, ', ')
+                    FROM org_units ouh
+                    WHERE ouh.head_user_id = u.id
+                ) AS headed_units_names,
                 u.bio,
                 u.hire_date,
                 u.hire_position
@@ -83,6 +94,9 @@ def get_public_profile(user_id: int, user=Depends(current_user)) -> dict:
             "id": row["id"],
             "username": row["username"],
             "full_name": row["full_name"],
+            "role": row["role"],
+            "is_org_head": int(row["headed_units_count"] or 0) > 0,
+            "headed_units_names": row["headed_units_names"] or "",
             "position": row["position"] or "",
             "department": row["department"] or "",
             "org_unit_id": row["org_unit_id"],
@@ -101,7 +115,13 @@ def list_friends(user=Depends(current_user)) -> dict:
     with db_conn() as conn:
         rows = conn.execute(
             """
-            SELECT u.id, u.username, u.full_name, u.position, u.department, u.org_unit_id, ou.name AS org_unit_name
+            SELECT
+                u.id, u.username, u.full_name, u.role, u.position, u.department, u.org_unit_id, ou.name AS org_unit_name,
+                (
+                    SELECT COUNT(*)
+                    FROM org_units ouh
+                    WHERE ouh.head_user_id = u.id
+                ) AS headed_units_count
             FROM friendships f
             JOIN users u ON u.id = CASE WHEN f.user_low = ? THEN f.user_high ELSE f.user_low END
             LEFT JOIN org_units ou ON ou.id = u.org_unit_id
@@ -116,6 +136,8 @@ def list_friends(user=Depends(current_user)) -> dict:
                 "id": r["id"],
                 "username": r["username"],
                 "full_name": r["full_name"],
+                "role": r["role"],
+                "is_org_head": int(r["headed_units_count"] or 0) > 0,
                 "position": r["position"] or "",
                 "department": r["department"] or "",
                 "org_unit_id": r["org_unit_id"],
@@ -137,10 +159,16 @@ def incoming_requests(user=Depends(current_user)) -> dict:
                 u.id AS user_id,
                 u.username,
                 u.full_name,
+                u.role,
                 u.position,
                 u.department,
                 u.org_unit_id,
-                ou.name AS org_unit_name
+                ou.name AS org_unit_name,
+                (
+                    SELECT COUNT(*)
+                    FROM org_units ouh
+                    WHERE ouh.head_user_id = u.id
+                ) AS headed_units_count
             FROM friend_requests fr
             JOIN users u ON u.id = fr.requester_id
             LEFT JOIN org_units ou ON ou.id = u.org_unit_id
@@ -158,6 +186,8 @@ def incoming_requests(user=Depends(current_user)) -> dict:
                     "id": r["user_id"],
                     "username": r["username"],
                     "full_name": r["full_name"],
+                    "role": r["role"],
+                    "is_org_head": int(r["headed_units_count"] or 0) > 0,
                     "position": r["position"] or "",
                     "department": r["department"] or "",
                     "org_unit_id": r["org_unit_id"],
@@ -180,10 +210,16 @@ def outgoing_requests(user=Depends(current_user)) -> dict:
                 u.id AS user_id,
                 u.username,
                 u.full_name,
+                u.role,
                 u.position,
                 u.department,
                 u.org_unit_id,
-                ou.name AS org_unit_name
+                ou.name AS org_unit_name,
+                (
+                    SELECT COUNT(*)
+                    FROM org_units ouh
+                    WHERE ouh.head_user_id = u.id
+                ) AS headed_units_count
             FROM friend_requests fr
             JOIN users u ON u.id = fr.target_id
             LEFT JOIN org_units ou ON ou.id = u.org_unit_id
@@ -201,6 +237,8 @@ def outgoing_requests(user=Depends(current_user)) -> dict:
                     "id": r["user_id"],
                     "username": r["username"],
                     "full_name": r["full_name"],
+                    "role": r["role"],
+                    "is_org_head": int(r["headed_units_count"] or 0) > 0,
                     "position": r["position"] or "",
                     "department": r["department"] or "",
                     "org_unit_id": r["org_unit_id"],
@@ -217,7 +255,13 @@ def discover_users(user=Depends(current_user)) -> dict:
     with db_conn() as conn:
         rows = conn.execute(
             """
-            SELECT u.id, u.username, u.full_name, u.position, u.department, u.org_unit_id, ou.name AS org_unit_name
+            SELECT
+                u.id, u.username, u.full_name, u.role, u.position, u.department, u.org_unit_id, ou.name AS org_unit_name,
+                (
+                    SELECT COUNT(*)
+                    FROM org_units ouh
+                    WHERE ouh.head_user_id = u.id
+                ) AS headed_units_count
             FROM users u
             LEFT JOIN org_units ou ON ou.id = u.org_unit_id
             WHERE u.is_active = 1 AND u.id != ?
@@ -233,6 +277,8 @@ def discover_users(user=Depends(current_user)) -> dict:
                 "id": r["id"],
                 "username": r["username"],
                 "full_name": r["full_name"],
+                "role": r["role"],
+                "is_org_head": int(r["headed_units_count"] or 0) > 0,
                 "position": r["position"] or "",
                 "department": r["department"] or "",
                 "org_unit_id": r["org_unit_id"],

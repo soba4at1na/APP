@@ -15,7 +15,7 @@ DEFAULT_SECURITY_SETTINGS: dict[str, str] = {
     "block_minutes": "15",
     "login_window_start_hour": "0",
     "login_window_end_hour": "23",
-    "single_session_per_user": "1",
+    "single_session_per_user": "0",
     "monitor_enforce_mode": "1",
     "dlp_warn_score": "30",
     "dlp_block_score": "70",
@@ -47,6 +47,10 @@ def ensure_security_settings_seeded() -> None:
             if warn_value == "40" and block_value == "80":
                 conn.execute("UPDATE security_settings SET value = '30', updated_at = datetime('now') WHERE key = 'dlp_warn_score'")
                 conn.execute("UPDATE security_settings SET value = '70', updated_at = datetime('now') WHERE key = 'dlp_block_score'")
+        # В проекте отключена политика "одна сессия", чтобы поддерживать вход с нескольких устройств.
+        single_row = conn.execute("SELECT value FROM security_settings WHERE key = 'single_session_per_user'").fetchone()
+        if single_row and str(single_row["value"]).strip() != "0":
+            conn.execute("UPDATE security_settings SET value = '0', updated_at = datetime('now') WHERE key = 'single_session_per_user'")
 
 
 def get_security_settings() -> dict[str, str]:

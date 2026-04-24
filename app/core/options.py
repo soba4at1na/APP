@@ -3,6 +3,35 @@ from fastapi import HTTPException
 from app.core.db import db_conn
 
 
+def _sync_user_departments_with_org_units(conn) -> None:
+    # Нормализуем "department" по фактическому org_unit_id, чтобы старые значения
+    # не блокировали операции с отделами и не давали рассинхрон в интерфейсе.
+    conn.execute(
+        """
+        UPDATE users
+        SET department = COALESCE((SELECT name FROM org_units ou WHERE ou.id = users.org_unit_id), '')
+        WHERE COALESCE(department, '') <> COALESCE((SELECT name FROM org_units ou2 WHERE ou2.id = users.org_unit_id), '')
+        """
+    )
+
+
+def _sync_departments_with_org_units(conn) -> None:
+    # Поддерживаем legacy-таблицу departments синхронной с текущей оргструктурой.
+    # Источник истины по отделам/подразделениям: org_units.
+    unit_rows = conn.execute("SELECT name FROM org_units").fetchall()
+    unit_names = {str(r["name"] or "").strip() for r in unit_rows if str(r["name"] or "").strip()}
+    dep_rows = conn.execute("SELECT name FROM departments").fetchall()
+    dep_names = {str(r["name"] or "").strip() for r in dep_rows if str(r["name"] or "").strip()}
+    missing = sorted(unit_names - dep_names)
+    for name in missing:
+        conn.execute("INSERT INTO departments (name) VALUES (?)", (name,))
+    obsolete = sorted(dep_names - unit_names)
+    for name in obsolete:
+        used = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE COALESCE(department, '') = ?", (name,)).fetchone()
+        if int(used["cnt"] or 0) == 0:
+            conn.execute("DELETE FROM departments WHERE name = ?", (name,))
+
+
 def list_positions() -> list[str]:
     with db_conn() as conn:
         rows = conn.execute("SELECT name FROM positions ORDER BY name COLLATE NOCASE").fetchall()
@@ -11,6 +40,8 @@ def list_positions() -> list[str]:
 
 def list_departments() -> list[str]:
     with db_conn() as conn:
+        _sync_departments_with_org_units(conn)
+        _sync_user_departments_with_org_units(conn)
         rows = conn.execute("SELECT name FROM departments ORDER BY name COLLATE NOCASE").fetchall()
     return [r["name"] for r in rows]
 
@@ -139,18 +170,25 @@ def delete_position(name: str) -> None:
 def delete_department(name: str) -> None:
     value = name.strip()
     with db_conn() as conn:
-        used = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE department = ?", (value,)).fetchone()["cnt"]
-        if used > 0:
-            raise HTTPException(status_code=400, detail="Нельзя удалить отдел: он назначен пользователям")
+        _sync_user_departments_with_org_units(conn)
         unit = conn.execute("SELECT id FROM org_units WHERE name = ? LIMIT 1", (value,)).fetchone()
         if unit:
-            assigned = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE org_unit_id = ?", (int(unit["id"]),)).fetchone()["cnt"]
-            if assigned > 0:
+            unit_id = int(unit["id"])
+            assigned_active = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM users WHERE org_unit_id = ? AND is_active = 1",
+                (unit_id,),
+            ).fetchone()["cnt"]
+            if assigned_active > 0:
                 raise HTTPException(status_code=400, detail="Нельзя удалить отдел: в подразделении есть пользователи")
+            # Неактивные карточки не должны блокировать удаление пустого отдела.
+            conn.execute(
+                "UPDATE users SET org_unit_id = NULL, department = '' WHERE org_unit_id = ? AND is_active = 0",
+                (unit_id,),
+            )
             children = conn.execute("SELECT COUNT(*) AS cnt FROM org_units WHERE parent_id = ?", (int(unit["id"]),)).fetchone()["cnt"]
             if children > 0:
                 raise HTTPException(status_code=400, detail="Нельзя удалить отдел: есть подчиненные подразделения")
-            conn.execute("DELETE FROM org_units WHERE id = ?", (int(unit["id"]),))
+            conn.execute("DELETE FROM org_units WHERE id = ?", (unit_id,))
         deleted = conn.execute("DELETE FROM departments WHERE name = ?", (value,))
         if deleted.rowcount == 0:
             raise HTTPException(status_code=404, detail="Отдел не найден")

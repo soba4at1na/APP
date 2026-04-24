@@ -42,6 +42,7 @@ def patch_settings(payload: SecuritySettingsPayload, request: Request, user=Depe
         key: ("1" if value is True else "0" if value is False else str(value))
         for key, value in raw.items()
     }
+    normalized["single_session_per_user"] = "0"
     if force_all_requested:
         # Это одноразовое действие: после применения сбрасываем флаг обратно в 0.
         normalized["force_password_change_all"] = "0"
@@ -194,6 +195,31 @@ def revoke_session(session_hash: str, request: Request, user=Depends(current_use
     audit_log(user["id"], "SESSION_REVOKED", {"session_hash": session_hash, "scope": "self"}, request.client.host if request.client else None)
     process_all_automations()
     return {"message": "Сессия отозвана"}
+
+
+@router.delete("/api/security/sessions")
+def revoke_other_sessions(
+    request: Request,
+    session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+    user=Depends(current_user),
+) -> dict:
+    current_hash = token_hash(extract_session_token(request, session_token) or "")
+    if not current_hash:
+        raise HTTPException(status_code=401, detail="Не удалось определить текущую сессию")
+    with db_conn() as conn:
+        deleted = conn.execute(
+            "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
+            (int(user["id"]), current_hash),
+        )
+        removed = int(deleted.rowcount or 0)
+    audit_log(
+        user["id"],
+        "SESSION_REVOKED",
+        {"scope": "all_except_current", "sessions_revoked": removed},
+        request.client.host if request.client else None,
+    )
+    process_all_automations()
+    return {"message": "Другие сессии завершены", "removed": removed}
 
 
 @router.get("/api/security/incidents")

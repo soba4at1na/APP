@@ -43,7 +43,12 @@ def list_users(user=Depends(current_user)) -> dict:
             SELECT
                 u.id, u.username, u.full_name, u.role, u.is_active, u.created_at,
                 u.position, u.department, u.org_unit_id, ou.name AS org_unit_name,
-                u.bio, u.hire_date, u.hire_position, u.force_password_change
+                u.bio, u.hire_date, u.hire_position, u.force_password_change,
+                (
+                    SELECT COUNT(*)
+                    FROM org_units ouh
+                    WHERE ouh.head_user_id = u.id
+                ) AS headed_units_count
             FROM users u
             LEFT JOIN org_units ou ON ou.id = u.org_unit_id
             ORDER BY u.id
@@ -67,6 +72,7 @@ def list_users(user=Depends(current_user)) -> dict:
                 "hire_date": row["hire_date"] or "",
                 "hire_position": row["hire_position"] or "",
                 "force_password_change": bool(int(row["force_password_change"] or 0)),
+                "is_org_head": int(row["headed_units_count"] or 0) > 0,
             }
             for row in rows
         ]

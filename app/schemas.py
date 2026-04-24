@@ -56,7 +56,9 @@ class TaskCreatePayload(BaseModel):
     title: str = Field(min_length=3, max_length=140)
     description: str = Field(min_length=5, max_length=2000)
     assigned_to: int
+    acceptor_user_id: int | None = None
     priority: str = Field(pattern="^(low|medium|high)$")
+    estimate_hours: float | None = Field(default=None, ge=0, le=500)
     due_date: str | None = None
 
 
@@ -66,7 +68,10 @@ class TaskUpdatePayload(BaseModel):
     priority: str | None = Field(default=None, pattern="^(low|medium|high)$")
     status: str | None = Field(default=None, pattern="^(new|in_progress|pending_review|done|archived|rework|overdue)$")
     assigned_to: int | None = None
+    acceptor_user_id: int | None = None
     due_date: str | None = None
+    estimate_hours: float | None = Field(default=None, ge=0, le=500)
+    spent_hours: float | None = Field(default=None, ge=0, le=500)
     review_comment: str | None = Field(default=None, max_length=1000)
     executor_comment: str | None = Field(default=None, max_length=1000)
 
@@ -81,12 +86,46 @@ class TaskRequestCreatePayload(BaseModel):
     description: str = Field(min_length=5, max_length=2000)
     target_user_id: int
     priority: str = Field(pattern="^(low|medium|high)$")
+    estimate_hours: float | None = Field(default=None, ge=0, le=500)
     due_date: str | None = None
 
 
 class TaskRequestDecisionPayload(BaseModel):
     approve: bool
     comment: str | None = Field(default=None, max_length=1000)
+
+
+class TaskRequestUpdatePayload(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=140)
+    description: str | None = Field(default=None, min_length=5, max_length=2000)
+    target_user_id: int | None = None
+    priority: str | None = Field(default=None, pattern="^(low|medium|high)$")
+    estimate_hours: float | None = Field(default=None, ge=0, le=500)
+    due_date: str | None = None
+
+
+class TaskTemplateCreatePayload(BaseModel):
+    title: str = Field(min_length=3, max_length=140)
+    description: str = Field(min_length=5, max_length=2000)
+    assigned_to: int
+    priority: str = Field(pattern="^(low|medium|high)$")
+    schedule_type: str = Field(pattern="^(weekly|monthly)$")
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    day_of_month: int | None = Field(default=None, ge=1, le=31)
+    due_hour: int = Field(default=12, ge=0, le=23)
+    is_active: bool = True
+
+
+class TaskTemplateUpdatePayload(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=140)
+    description: str | None = Field(default=None, min_length=5, max_length=2000)
+    assigned_to: int | None = None
+    priority: str | None = Field(default=None, pattern="^(low|medium|high)$")
+    schedule_type: str | None = Field(default=None, pattern="^(weekly|monthly)$")
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    day_of_month: int | None = Field(default=None, ge=1, le=31)
+    due_hour: int | None = Field(default=None, ge=0, le=23)
+    is_active: bool | None = None
 
 
 class NotificationsReadPayload(BaseModel):

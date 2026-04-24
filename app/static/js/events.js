@@ -116,6 +116,18 @@ E.postSearch.addEventListener('input', async (e) => {
   await loadWall();
 });
 
+E.menuToggle?.addEventListener('click', () => {
+  setMenuCollapsed(!state.menuCollapsed);
+});
+E.logoToggle?.addEventListener('click', () => {
+  setMenuCollapsed(!state.menuCollapsed);
+});
+
+E.docsTypeFilter?.addEventListener('change', async () => {
+  state.docsTypeFilter = E.docsTypeFilter.value || 'all';
+  if (state.view === 'docs') await loadDocs();
+});
+
 E.profileForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
@@ -160,6 +172,19 @@ E.reauthLogoutBtn?.addEventListener('click', async () => {
 });
 E.profileFullname?.addEventListener('input', syncProfileSaveVisibility);
 E.profileBio?.addEventListener('input', syncProfileSaveVisibility);
+
+E.profileSessionsToggle?.addEventListener('click', async () => {
+  state.profileSessionsExpanded = !state.profileSessionsExpanded;
+  await loadProfileSessions();
+});
+
+E.profileSessionsRevokeOthers?.addEventListener('click', async () => {
+  if (!confirm('Завершить все другие сессии и оставить только текущую?')) return;
+  const result = await api('/api/security/sessions', { method: 'DELETE' });
+  toast(result?.removed > 0 ? `Завершено сессий: ${result.removed}` : 'Других сессий нет');
+  await loadProfileSessions();
+  if (state.view === 'security') await loadSecurity();
+});
 
 E.passwordForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -240,8 +265,9 @@ E.taskForm.addEventListener('submit', async (e) => {
   const wl = state.taskWorkloadByUser[String(assigneeId)] || {};
   const openTotal = Number(wl.open_total || 0);
   const overdue = Number(wl.overdue_tasks || 0);
-  if (openTotal >= 8 || overdue > 0) {
-    const ok = confirm(`У сотрудника уже ${openTotal} открытых задач (просрочено: ${overdue}). Назначить еще одну задачу?`);
+  const estimateOpenHours = Number(wl.estimate_open_hours || 0);
+  if (openTotal >= 8 || overdue > 0 || estimateOpenHours >= 40) {
+    const ok = confirm(`У сотрудника уже ${openTotal} открытых задач (просрочено: ${overdue}, плановая нагрузка: ${estimateOpenHours}ч). Назначить еще одну задачу?`);
     if (!ok) return;
   }
   await api('/api/tasks', {
@@ -250,11 +276,14 @@ E.taskForm.addEventListener('submit', async (e) => {
       title: E.taskTitle.value,
       description: E.taskDescription.value,
       assigned_to: assigneeId,
+      acceptor_user_id: E.taskAcceptor?.value ? Number(E.taskAcceptor.value) : null,
       priority: E.taskPriority.value,
+      estimate_hours: E.taskEstimateHours?.value ? Number(E.taskEstimateHours.value) : null,
       due_date: E.taskDue.value ? new Date(E.taskDue.value).toISOString() : null,
     }),
   });
   E.taskForm.reset();
+  E.taskCreateModal?.classList.add('hidden');
   await loadTasks();
   await loadStats();
   toast('Задача создана');
@@ -277,8 +306,9 @@ E.taskRequestForm?.addEventListener('submit', async (e) => {
   }
   const openTotal = Number(wl.open_total || 0);
   const overdue = Number(wl.overdue_tasks || 0);
-  if (openTotal >= 8 || overdue > 0) {
-    const ok = confirm(`У сотрудника уже ${openTotal} открытых задач (просрочено: ${overdue}). Отправить заявку все равно?`);
+  const estimateOpenHours = Number(wl.estimate_open_hours || 0);
+  if (openTotal >= 8 || overdue > 0 || estimateOpenHours >= 40) {
+    const ok = confirm(`У сотрудника уже ${openTotal} открытых задач (просрочено: ${overdue}, плановая нагрузка: ${estimateOpenHours}ч). Отправить заявку все равно?`);
     if (!ok) return;
   }
   if (E.taskRequestDue.value && !isValidDueDateLocal(E.taskRequestDue.value)) {
@@ -292,6 +322,7 @@ E.taskRequestForm?.addEventListener('submit', async (e) => {
       title: E.taskRequestTitle.value,
       description: E.taskRequestDescription.value,
       priority: E.taskRequestPriority.value,
+      estimate_hours: E.taskRequestEstimateHours?.value ? Number(E.taskRequestEstimateHours.value) : null,
       due_date: E.taskRequestDue.value ? new Date(E.taskRequestDue.value).toISOString() : null,
     }),
   });
@@ -310,6 +341,89 @@ E.taskDue?.addEventListener('input', () => {
 
 E.taskAssignee?.addEventListener('change', () => {
   updateTaskAssigneeLoadHint();
+});
+
+E.taskOpenCreate?.addEventListener('click', () => {
+  E.taskCreateModal?.classList.remove('hidden');
+});
+E.taskCreateClose?.addEventListener('click', () => {
+  E.taskCreateModal?.classList.add('hidden');
+});
+E.taskOpenFilters?.addEventListener('click', () => {
+  E.taskFiltersModal?.classList.remove('hidden');
+});
+E.taskFiltersClose?.addEventListener('click', () => {
+  E.taskFiltersModal?.classList.add('hidden');
+});
+E.taskOpenTemplates?.addEventListener('click', () => {
+  if (state.user.role !== 'admin') {
+    toast('Регулярные задачи доступны только администратору', true);
+    return;
+  }
+  E.taskTemplatesModal?.classList.remove('hidden');
+});
+E.taskTemplatesClose?.addEventListener('click', () => {
+  E.taskTemplatesModal?.classList.add('hidden');
+});
+E.taskCreateModal?.addEventListener('click', (e) => {
+  if (e.target === E.taskCreateModal) E.taskCreateModal.classList.add('hidden');
+});
+E.taskFiltersModal?.addEventListener('click', (e) => {
+  if (e.target === E.taskFiltersModal) E.taskFiltersModal.classList.add('hidden');
+});
+E.taskTemplatesModal?.addEventListener('click', (e) => {
+  if (e.target === E.taskTemplatesModal) E.taskTemplatesModal.classList.add('hidden');
+});
+
+E.taskAssigneeSearch?.addEventListener('input', () => {
+  filterSelectOptionsByText(E.taskAssignee, E.taskAssigneeSearch.value);
+});
+E.taskAcceptorSearch?.addEventListener('input', () => {
+  filterSelectOptionsByText(E.taskAcceptor, E.taskAcceptorSearch.value);
+});
+E.taskTemplateAssigneeSearch?.addEventListener('input', () => {
+  filterSelectOptionsByText(E.taskTemplateAssignee, E.taskTemplateAssigneeSearch.value);
+});
+E.taskRequestTargetSearch?.addEventListener('input', () => {
+  filterSelectOptionsByText(E.taskRequestTarget, E.taskRequestTargetSearch.value);
+});
+
+E.taskTemplateSchedule?.addEventListener('change', () => {
+  updateTaskTemplateScheduleControls();
+});
+
+E.taskTemplateRefresh?.addEventListener('click', async () => {
+  await loadTaskTemplates();
+});
+
+E.taskTemplateForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const scheduleType = E.taskTemplateSchedule?.value || 'weekly';
+  const weekday = scheduleType === 'weekly' ? Number(E.taskTemplateWeekday?.value || 0) : null;
+  const dayOfMonth = scheduleType === 'monthly' ? Number(E.taskTemplateDay?.value || 1) : null;
+  await api('/api/task-templates', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: E.taskTemplateTitle?.value || '',
+      description: E.taskTemplateDescription?.value || '',
+      assigned_to: Number(E.taskTemplateAssignee?.value || 0),
+      priority: E.taskTemplatePriority?.value || 'medium',
+      schedule_type: scheduleType,
+      weekday,
+      day_of_month: dayOfMonth,
+      due_hour: Number(E.taskTemplateHour?.value || 12),
+      is_active: true,
+    }),
+  });
+  E.taskTemplateForm.reset();
+  if (E.taskTemplateSchedule) E.taskTemplateSchedule.value = 'weekly';
+  if (E.taskTemplateWeekday) E.taskTemplateWeekday.value = '4';
+  if (E.taskTemplateHour) E.taskTemplateHour.value = '12';
+  if (E.taskTemplateDay) E.taskTemplateDay.value = '1';
+  updateTaskTemplateScheduleControls();
+  toast('Шаблон регулярной задачи создан');
+  await loadTaskTemplates();
+  E.taskTemplatesModal?.classList.add('hidden');
 });
 
 E.taskRequestTarget?.addEventListener('change', () => {
@@ -376,9 +490,20 @@ E.userForm.addEventListener('submit', async (e) => {
     }),
   });
   E.userForm.reset();
+  E.userCreateModal?.classList.add('hidden');
   await loadUsers();
   await loadStats();
   toast('Пользователь создан');
+});
+
+E.userOpenCreate?.addEventListener('click', () => {
+  E.userCreateModal?.classList.remove('hidden');
+});
+E.userCreateClose?.addEventListener('click', () => {
+  E.userCreateModal?.classList.add('hidden');
+});
+E.userCreateModal?.addEventListener('click', (e) => {
+  if (e.target === E.userCreateModal) E.userCreateModal.classList.add('hidden');
 });
 
 E.optionsOpen?.addEventListener('click', async () => {
@@ -439,9 +564,32 @@ E.auditFilter?.addEventListener('change', () => {
   renderAuditList();
 });
 
+E.auditSearch?.addEventListener('input', () => {
+  state.auditSearch = E.auditSearch.value || '';
+  renderAuditList();
+});
+
 E.auditRefresh.addEventListener('click', async () => {
   await loadAudit();
   await refreshNavBadges();
+});
+E.auditExport?.addEventListener('click', async () => {
+  try {
+    const data = await api('/api/audit-logs?limit=1000');
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    a.href = url;
+    a.download = `audit_log_${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('Журнал выгружен');
+  } catch (err) {
+    toast(err.message || 'Не удалось выгрузить журнал', true);
+  }
 });
 E.securityForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -615,26 +763,48 @@ E.securitySessionsToggle?.addEventListener('click', async () => {
 });
 
 E.taskFilterApply.addEventListener('click', async () => {
+  state.taskFilterMyReview = false;
   state.taskFilterUser = state.user.role === 'admin' ? E.taskFilterUser.value : '';
+  state.taskFilterDepartment = state.user.role === 'admin' ? (E.taskFilterDepartment?.value || '') : '';
+  state.taskFilterAcceptor = state.user.role === 'admin' ? (E.taskFilterAcceptor?.value || '') : '';
   state.taskFilterStatus = E.taskFilterStatus.value;
   state.taskFilterPriority = E.taskFilterPriority.value;
   await loadTasks();
   await refreshNavBadges();
+  E.taskFiltersModal?.classList.add('hidden');
 });
 
 E.taskFilterReset.addEventListener('click', async () => {
   state.taskFilterUser = '';
+  state.taskFilterDepartment = '';
+  state.taskFilterAcceptor = '';
   state.taskFilterStatus = '';
   state.taskFilterPriority = '';
+  state.taskFilterMyReview = false;
   E.taskFilterUser.value = '';
+  if (E.taskFilterDepartment) E.taskFilterDepartment.value = '';
+  if (E.taskFilterAcceptor) E.taskFilterAcceptor.value = '';
   E.taskFilterStatus.value = '';
   E.taskFilterPriority.value = '';
   await loadTasks();
   await refreshNavBadges();
+  E.taskFiltersModal?.classList.add('hidden');
+});
+
+E.taskFilterMyReview?.addEventListener('click', async () => {
+  state.taskFilterMyReview = !state.taskFilterMyReview;
+  await loadTasks();
+  await refreshNavBadges();
+  E.taskFiltersModal?.classList.add('hidden');
 });
 
 E.taskRequestFilterStatus?.addEventListener('change', async () => {
   state.taskRequestFilterStatus = E.taskRequestFilterStatus.value || '';
+  if (state.view === 'task-requests') await loadTaskRequests();
+});
+
+E.taskRequestSearch?.addEventListener('input', async () => {
+  state.taskRequestSearch = E.taskRequestSearch.value || '';
   if (state.view === 'task-requests') await loadTaskRequests();
 });
 
@@ -681,7 +851,8 @@ async function downloadReportsFile(format) {
   const a = document.createElement('a');
   a.href = url;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  a.download = `management_report_${stamp}.json`;
+  const ext = format === 'html' ? 'html' : 'json';
+  a.download = `management_report_${stamp}.${ext}`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -692,6 +863,15 @@ E.reportsExportJson?.addEventListener('click', async () => {
   try {
     await downloadReportsFile('json');
     toast('JSON-отчет сохранен');
+  } catch (err) {
+    toast(err.message || 'Ошибка выгрузки отчета', true);
+  }
+});
+
+E.reportsExportHtml?.addEventListener('click', async () => {
+  try {
+    await downloadReportsFile('html');
+    toast('HTML-отчет сохранен');
   } catch (err) {
     toast(err.message || 'Ошибка выгрузки отчета', true);
   }

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Корпоративный портал</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260421a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20260424q" />
 </head>
 <body>
   <div id="login-screen" class="login-screen">
@@ -37,7 +37,16 @@
 
   <div id="app" class="app hidden">
     <header class="topbar">
-      <div class="logo">корп<span>портал</span></div>
+      <div class="top-left">
+        <button id="logo-toggle" class="logo logo-toggle" type="button" title="Свернуть/развернуть меню">корп<span>портал</span></button>
+        <div class="user-mini user-mini-top">
+          <div class="avatar" id="mini-avatar"></div>
+          <div>
+            <div id="mini-name"></div>
+            <small id="mini-role"></small>
+          </div>
+        </div>
+      </div>
       <div class="top-actions">
         <input id="post-search" class="hidden" placeholder="Поиск по стене..." />
         <button id="logout-btn" class="ghost">Выйти</button>
@@ -46,13 +55,6 @@
 
     <main class="layout">
       <aside class="left-menu card">
-        <div class="user-mini">
-          <div class="avatar" id="mini-avatar"></div>
-          <div>
-            <div id="mini-name"></div>
-            <small id="mini-role"></small>
-          </div>
-        </div>
         <nav id="nav"></nav>
       </aside>
 
@@ -76,14 +78,24 @@
           <h2>Профиль</h2>
           <form id="profile-form" class="form-col max-500">
             <input id="profile-fullname" placeholder="ФИО" minlength="2" required />
-            <div id="profile-role-info" class="hint"></div>
+            <div id="profile-org-link" class="hint"></div>
             <div id="profile-work-info" class="hint"></div>
+            <div id="profile-hr" class="hint"></div>
             <label for="profile-bio">О себе</label>
             <textarea id="profile-bio" placeholder="Кратко о себе" maxlength="300"></textarea>
-            <div id="profile-hr" class="hint"></div>
-            <div id="profile-org-link" class="hint"></div>
+            <div id="profile-role-info" class="hint"></div>
             <button id="profile-save-btn" type="submit" class="ghost hidden">Сохранить профиль</button>
           </form>
+          <section id="profile-sessions-block" class="stack">
+            <h3>Активные сессии</h3>
+            <div class="row">
+              <button id="profile-sessions-toggle" class="ghost" type="button">Показать активные сессии</button>
+              <button id="profile-sessions-revoke-others" class="ghost" type="button">Завершить другие сессии</button>
+            </div>
+            <div id="profile-sessions-wrap" class="hidden">
+              <div id="profile-sessions-list" class="stack"></div>
+            </div>
+          </section>
           <section id="profile-posts-block">
             <h3>Моя лента</h3>
             <form id="profile-post-form" class="form-col max-500 hidden">
@@ -129,53 +141,139 @@
 
         <section id="view-tasks" class="view card hidden">
           <h2>Задачи</h2>
-          <form id="task-form" class="form-col hidden max-500">
-            <input id="task-title" placeholder="Название задачи" minlength="3" />
-            <textarea id="task-description" placeholder="Описание"></textarea>
-            <div class="row">
-              <select id="task-assignee"></select>
-            <select id="task-priority">
-              <option value="low">Низкий</option>
-              <option value="medium" selected>Средний</option>
-              <option value="high">Высокий</option>
-            </select>
-            </div>
-            <small id="task-assignee-load" class="hint"></small>
-            <input id="task-due" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
-            <button type="submit">Создать задачу</button>
-          </form>
-          <h3>Сортировка</h3>
           <div class="row">
-            <div id="task-filter-user-wrap">
-              <select id="task-filter-user">
-                <option value="">Все исполнители</option>
-              </select>
-            </div>
-            <select id="task-filter-status">
-              <option value="">Все статусы</option>
-              <option value="new">Новая</option>
-              <option value="overdue">Просрочена</option>
-              <option value="in_progress">В работе</option>
-              <option value="pending_review">На проверке</option>
-              <option value="rework">На доработке</option>
-              <option value="archived">В архиве</option>
-            </select>
-            <select id="task-filter-priority">
-              <option value="">Все приоритеты</option>
-              <option value="low">Низкий</option>
-              <option value="medium">Средний</option>
-              <option value="high">Высокий</option>
-            </select>
-            <button id="task-filter-apply" class="ghost">Применить</button>
-            <button id="task-filter-reset" class="ghost">Сброс</button>
-            <button id="task-archived-toggle" class="ghost" type="button">Показать архив</button>
+            <button id="task-open-create" type="button">Создать задачу</button>
+            <button id="task-open-filters" class="ghost" type="button">Фильтры</button>
+            <button id="task-open-templates" class="ghost" type="button">Регулярные задачи</button>
           </div>
           <div id="task-list" class="stack"></div>
+
+          <div id="task-create-modal" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Создание задачи</h3>
+                <button id="task-create-close" type="button" class="ghost">Закрыть</button>
+              </div>
+              <form id="task-form" class="form-col hidden max-500">
+                <input id="task-title" placeholder="Название задачи" minlength="3" />
+                <textarea id="task-description" placeholder="Описание"></textarea>
+                <input id="task-assignee-search" placeholder="Найти сотрудника..." />
+                <div class="row">
+                  <select id="task-assignee"></select>
+                  <select id="task-priority">
+                    <option value="low">Низкий</option>
+                    <option value="medium" selected>Средний</option>
+                    <option value="high">Высокий</option>
+                  </select>
+                </div>
+                <input id="task-acceptor-search" placeholder="Найти проверяющего..." />
+                <select id="task-acceptor">
+                  <option value="">Проверяющий: постановщик задачи</option>
+                </select>
+                <input id="task-estimate-hours" type="number" min="0" max="500" step="0.5" placeholder="План, ч" />
+                <small id="task-assignee-load" class="hint"></small>
+                <input id="task-due" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
+                <button type="submit">Создать задачу</button>
+              </form>
+            </div>
+          </div>
+
+          <div id="task-filters-modal" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Фильтры задач</h3>
+                <button id="task-filters-close" type="button" class="ghost">Закрыть</button>
+              </div>
+              <div class="row">
+                <div id="task-filter-user-wrap">
+                  <select id="task-filter-user">
+                    <option value="">Все исполнители</option>
+                  </select>
+                </div>
+                <div id="task-filter-department-wrap">
+                  <select id="task-filter-department">
+                    <option value="">Все отделы</option>
+                  </select>
+                </div>
+                <div id="task-filter-acceptor-wrap">
+                  <select id="task-filter-acceptor">
+                    <option value="">Все проверяющие</option>
+                  </select>
+                </div>
+                <select id="task-filter-status">
+                  <option value="">Все статусы</option>
+                  <option value="new">Новая</option>
+                  <option value="overdue">Просрочена</option>
+                  <option value="in_progress">В работе</option>
+                  <option value="pending_review">На проверке</option>
+                  <option value="rework">На доработке</option>
+                  <option value="archived">В архиве</option>
+                </select>
+                <select id="task-filter-priority">
+                  <option value="">Все приоритеты</option>
+                  <option value="low">Низкий</option>
+                  <option value="medium">Средний</option>
+                  <option value="high">Высокий</option>
+                </select>
+                <button id="task-filter-apply" class="ghost">Применить</button>
+                <button id="task-filter-reset" class="ghost">Сброс</button>
+                <button id="task-filter-my-review" class="ghost" type="button">Только на моей проверке</button>
+                <button id="task-archived-toggle" class="ghost" type="button">Показать архив</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="task-templates-modal" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Регулярные задачи</h3>
+                <button id="task-templates-close" type="button" class="ghost">Закрыть</button>
+              </div>
+              <div id="task-templates-wrap" class="task hidden">
+                <form id="task-template-form" class="form-col max-500">
+                  <input id="task-template-title" placeholder="Название шаблона" minlength="3" />
+                  <textarea id="task-template-description" placeholder="Описание шаблона" minlength="5"></textarea>
+                  <input id="task-template-assignee-search" placeholder="Найти сотрудника..." />
+                  <div class="row">
+                    <select id="task-template-assignee"></select>
+                    <select id="task-template-priority">
+                      <option value="low">Низкий</option>
+                      <option value="medium" selected>Средний</option>
+                      <option value="high">Высокий</option>
+                    </select>
+                  </div>
+                  <div class="row">
+                    <select id="task-template-schedule">
+                      <option value="weekly">Еженедельно</option>
+                      <option value="monthly">Ежемесячно</option>
+                    </select>
+                    <select id="task-template-weekday">
+                      <option value="0">Понедельник</option>
+                      <option value="1">Вторник</option>
+                      <option value="2">Среда</option>
+                      <option value="3">Четверг</option>
+                      <option value="4" selected>Пятница</option>
+                      <option value="5">Суббота</option>
+                      <option value="6">Воскресенье</option>
+                    </select>
+                    <input id="task-template-day" type="number" min="1" max="31" value="1" class="hidden" />
+                    <input id="task-template-hour" type="number" min="0" max="23" value="12" />
+                  </div>
+                  <button type="submit">Создать шаблон</button>
+                </form>
+                <div class="row">
+                  <button id="task-template-refresh" class="ghost" type="button">Обновить шаблоны</button>
+                </div>
+                <div id="task-template-list" class="stack"></div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <section id="view-task-requests" class="view card hidden">
           <h2>Запросы на постановку задач</h2>
           <form id="task-request-form" class="form-col hidden max-500">
+            <input id="task-request-target-search" placeholder="Найти сотрудника..." />
             <select id="task-request-target"></select>
             <small id="task-request-target-load" class="hint"></small>
             <input id="task-request-title" placeholder="Название задачи" minlength="3" />
@@ -186,11 +284,13 @@
                 <option value="medium" selected>Средний</option>
                 <option value="high">Высокий</option>
               </select>
+              <input id="task-request-estimate-hours" type="number" min="0" max="500" step="0.5" placeholder="План, ч" />
               <input id="task-request-due" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
             </div>
             <button type="submit">Отправить запрос администратору</button>
           </form>
           <div class="row">
+            <input id="task-request-search" placeholder="Поиск по заявкам" />
             <select id="task-request-filter-status">
               <option value="">Все статусы</option>
               <option value="pending">Ожидает решения</option>
@@ -211,6 +311,7 @@
               <option value="month">Период: месяц</option>
             </select>
             <button id="reports-export-json" class="ghost" type="button">Скачать JSON</button>
+            <button id="reports-export-html" class="ghost" type="button">Скачать HTML</button>
             <button id="reports-export-pdf" class="ghost" type="button">Печатная форма (PDF)</button>
           </div>
           <div id="reports-summary" class="stack"></div>
@@ -300,25 +401,22 @@
             <textarea id="doc-description" placeholder="Описание"></textarea>
             <button type="submit">Добавить документ</button>
           </form>
-          <input id="docs-search" placeholder="Поиск по документам (название, описание, ссылка, автор)" />
+          <div class="row">
+            <input id="docs-search" placeholder="Поиск по документам (название, описание, ссылка, автор)" />
+            <select id="docs-type-filter">
+              <option value="all">Все типы</option>
+              <option value="file">Только файлы</option>
+              <option value="link">Только ссылки</option>
+            </select>
+          </div>
           <div id="doc-list" class="stack"></div>
         </section>
 
         <section id="view-users" class="view card hidden">
           <h2>Пользователи</h2>
-          <h3>Добавление пользователя</h3>
-          <form id="user-form" class="form-col max-500">
-            <input id="user-username" placeholder="Логин" minlength="3" />
-            <input id="user-fullname" placeholder="ФИО" minlength="2" />
-            <input id="user-password" type="password" placeholder="Пароль" minlength="8" />
-            <input id="user-hire-date" type="date" min="1950-01-01" max="2099-12-31" />
-            <select id="user-org-unit"></select>
-            <select id="user-role">
-              <option value="employee">Сотрудник</option>
-              <option value="admin">Администратор</option>
-            </select>
-            <button type="submit">Создать пользователя</button>
-          </form>
+          <div class="row">
+            <button id="user-open-create" type="button">Создать пользователя</button>
+          </div>
           <h3>Фильтры</h3>
           <div class="row">
             <select id="users-filter-org-unit">
@@ -339,11 +437,33 @@
             <button id="options-open" type="button" class="ghost">Управление отделами</button>
           </div>
           <div id="users-list" class="stack"></div>
+
+          <div id="user-create-modal" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Добавление пользователя</h3>
+                <button id="user-create-close" type="button" class="ghost">Закрыть</button>
+              </div>
+              <form id="user-form" class="form-col max-500">
+                <input id="user-username" placeholder="Логин" minlength="3" />
+                <input id="user-fullname" placeholder="ФИО" minlength="2" />
+                <input id="user-password" type="password" placeholder="Пароль" minlength="8" />
+                <input id="user-hire-date" type="date" min="1950-01-01" max="2099-12-31" />
+                <select id="user-org-unit"></select>
+                <select id="user-role">
+                  <option value="employee">Сотрудник</option>
+                  <option value="admin">Администратор</option>
+                </select>
+                <button type="submit">Создать пользователя</button>
+              </form>
+            </div>
+          </div>
         </section>
 
         <section id="view-audit" class="view card hidden">
           <h2>Журнал</h2>
           <div class="row">
+            <input id="audit-search" placeholder="Поиск по журналу" />
             <select id="audit-filter">
               <option value="all">Все события</option>
               <option value="auth_success">Успешные входы</option>
@@ -355,6 +475,7 @@
               <option value="content">Публикации и документы</option>
             </select>
             <button id="audit-refresh" class="ghost">Обновить</button>
+            <button id="audit-export" class="ghost" type="button">Скачать JSON</button>
           </div>
           <div id="audit-list" class="stack"></div>
         </section>
@@ -385,7 +506,7 @@
               <label class="checkbox"><input id="sec-require-upper" type="checkbox" /> Требовать заглавную букву</label>
               <label class="checkbox"><input id="sec-force-pass-all" type="checkbox" /> Сменить пароль при следующем входе (для всех активных)</label>
               <label class="checkbox"><input id="sec-require-digit" type="checkbox" /> Требовать цифру</label>
-              <label class="checkbox"><input id="sec-single-session" type="checkbox" /> Только одна активная сессия на пользователя</label>
+              <label class="checkbox hidden"><input id="sec-single-session" type="checkbox" /> Только одна активная сессия на пользователя</label>
               <label class="checkbox"><input id="sec-monitor-enforce" type="checkbox" /> Жестко применять блокировки монитора безопасности</label>
               <button id="security-save-btn" type="submit" class="ghost hidden">Сохранить настройки безопасности</button>
             </form>
@@ -540,8 +661,8 @@
     </div>
   </div>
 
-  <script src="/static/js/core.js?v=20260421d"></script>
-  <script src="/static/js/views.js?v=20260421d"></script>
-  <script src="/static/js/events.js?v=20260421d"></script>
+  <script src="/static/js/core.js?v=20260424q"></script>
+  <script src="/static/js/views.js?v=20260424q"></script>
+  <script src="/static/js/events.js?v=20260424q"></script>
 </body>
 </html>

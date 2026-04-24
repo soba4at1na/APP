@@ -31,6 +31,8 @@ def db_conn() -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout = 30000")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA wal_autocheckpoint = 1000")
+    conn.execute("PRAGMA temp_store = MEMORY")
     conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
@@ -140,6 +142,8 @@ def init_db() -> None:
                 acceptor_user_id INTEGER,
                 priority TEXT NOT NULL CHECK(priority IN ('low','medium','high')),
                 status TEXT NOT NULL CHECK(status IN ('new','in_progress','pending_review','done','archived','rework','overdue')),
+                estimate_hours REAL NOT NULL DEFAULT 0,
+                spent_hours REAL NOT NULL DEFAULT 0,
                 executor_comment TEXT,
                 review_comment TEXT,
                 reviewed_by INTEGER,
@@ -179,6 +183,7 @@ def init_db() -> None:
                 title TEXT NOT NULL,
                 description TEXT NOT NULL,
                 priority TEXT NOT NULL CHECK(priority IN ('low','medium','high')),
+                estimate_hours REAL NOT NULL DEFAULT 0,
                 due_date TEXT,
                 status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')),
                 decision_comment TEXT,
@@ -454,6 +459,8 @@ def init_db() -> None:
         add_column_if_missing(conn, "tasks", "deadline_reminded_at", "TEXT")
         add_column_if_missing(conn, "tasks", "sla_escalated_at", "TEXT")
         add_column_if_missing(conn, "tasks", "acceptor_user_id", "INTEGER")
+        add_column_if_missing(conn, "tasks", "estimate_hours", "REAL NOT NULL DEFAULT 0")
+        add_column_if_missing(conn, "tasks", "spent_hours", "REAL NOT NULL DEFAULT 0")
         add_column_if_missing(conn, "sessions", "device_id", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "sessions", "ip_address", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "sessions", "user_agent", "TEXT DEFAULT ''")
@@ -554,6 +561,8 @@ def init_db() -> None:
                     acceptor_user_id INTEGER,
                     priority TEXT NOT NULL CHECK(priority IN ('low','medium','high')),
                     status TEXT NOT NULL CHECK(status IN ('new','in_progress','pending_review','done','archived','rework','overdue')),
+                    estimate_hours REAL NOT NULL DEFAULT 0,
+                    spent_hours REAL NOT NULL DEFAULT 0,
                     executor_comment TEXT,
                     review_comment TEXT,
                     reviewed_by INTEGER,
@@ -578,6 +587,8 @@ def init_db() -> None:
             reviewed_at_expr = "reviewed_at" if "reviewed_at" in old_cols else "NULL"
             review_comment_expr = "review_comment" if "review_comment" in old_cols else "''"
             executor_comment_expr = "COALESCE(executor_comment, '')" if "executor_comment" in old_cols else "''"
+            estimate_hours_expr = "COALESCE(estimate_hours, 0)" if "estimate_hours" in old_cols else "0"
+            spent_hours_expr = "COALESCE(spent_hours, 0)" if "spent_hours" in old_cols else "0"
             acceptor_expr = "COALESCE(acceptor_user_id, created_by)" if "acceptor_user_id" in old_cols else "created_by"
             due_date_expr = "due_date" if "due_date" in old_cols else "NULL"
             created_at_expr = "created_at" if "created_at" in old_cols else f"'{now_utc().isoformat()}'"
@@ -593,6 +604,8 @@ def init_db() -> None:
                     acceptor_user_id,
                     priority,
                     status,
+                    estimate_hours,
+                    spent_hours,
                     executor_comment,
                     review_comment,
                     reviewed_by,
@@ -612,6 +625,8 @@ def init_db() -> None:
                     {acceptor_expr},
                     priority,
                     {status_expr},
+                    {estimate_hours_expr},
+                    {spent_hours_expr},
                     {executor_comment_expr},
                     {review_comment_expr},
                     {reviewed_by_expr},
@@ -625,6 +640,10 @@ def init_db() -> None:
                 """
             )
             conn.execute("DROP TABLE tasks_old")
+
+        tr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_requests)").fetchall()}
+        if "estimate_hours" not in tr_cols:
+            conn.execute("ALTER TABLE task_requests ADD COLUMN estimate_hours REAL NOT NULL DEFAULT 0")
 
         def insert_task_history_seed(
             task_id: int,

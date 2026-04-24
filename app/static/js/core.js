@@ -16,9 +16,11 @@ const E = {
   reauthMsg: document.getElementById('reauth-msg'),
   reauthLogoutBtn: document.getElementById('reauth-logout-btn'),
   app: document.getElementById('app'),
+  logoToggle: document.getElementById('logo-toggle'),
   loginForm: document.getElementById('login-form'),
   loginMsg: document.getElementById('login-msg'),
   logoutBtn: document.getElementById('logout-btn'),
+  menuToggle: document.getElementById('menu-toggle'),
   nav: document.getElementById('nav'),
   postSearch: document.getElementById('post-search'),
   publishWrap: document.getElementById('publish-wrap'),
@@ -38,6 +40,10 @@ const E = {
   profileHr: document.getElementById('profile-hr'),
   profileOrgLink: document.getElementById('profile-org-link'),
   profileSaveBtn: document.getElementById('profile-save-btn'),
+  profileSessionsToggle: document.getElementById('profile-sessions-toggle'),
+  profileSessionsRevokeOthers: document.getElementById('profile-sessions-revoke-others'),
+  profileSessionsWrap: document.getElementById('profile-sessions-wrap'),
+  profileSessionsList: document.getElementById('profile-sessions-list'),
   forcePasswordForm: document.getElementById('force-password-form'),
   forcePasswordNew: document.getElementById('force-password-new'),
   forcePasswordConfirm: document.getElementById('force-password-confirm'),
@@ -63,9 +69,22 @@ const E = {
   orgHeadRefresh: document.getElementById('org-head-refresh'),
   orgHeadCurrent: document.getElementById('org-head-current'),
   taskForm: document.getElementById('task-form'),
+  taskOpenCreate: document.getElementById('task-open-create'),
+  taskOpenFilters: document.getElementById('task-open-filters'),
+  taskOpenTemplates: document.getElementById('task-open-templates'),
+  taskCreateModal: document.getElementById('task-create-modal'),
+  taskCreateClose: document.getElementById('task-create-close'),
+  taskFiltersModal: document.getElementById('task-filters-modal'),
+  taskFiltersClose: document.getElementById('task-filters-close'),
+  taskTemplatesModal: document.getElementById('task-templates-modal'),
+  taskTemplatesClose: document.getElementById('task-templates-close'),
   taskTitle: document.getElementById('task-title'),
   taskDescription: document.getElementById('task-description'),
+  taskAssigneeSearch: document.getElementById('task-assignee-search'),
   taskAssignee: document.getElementById('task-assignee'),
+  taskAcceptorSearch: document.getElementById('task-acceptor-search'),
+  taskAcceptor: document.getElementById('task-acceptor'),
+  taskEstimateHours: document.getElementById('task-estimate-hours'),
   taskAssigneeLoad: document.getElementById('task-assignee-load'),
   taskPriority: document.getElementById('task-priority'),
   taskDue: document.getElementById('task-due'),
@@ -73,24 +92,46 @@ const E = {
   taskList: document.getElementById('task-list'),
   taskFilterUserWrap: document.getElementById('task-filter-user-wrap'),
   taskFilterUser: document.getElementById('task-filter-user'),
+  taskFilterDepartmentWrap: document.getElementById('task-filter-department-wrap'),
+  taskFilterDepartment: document.getElementById('task-filter-department'),
+  taskFilterAcceptorWrap: document.getElementById('task-filter-acceptor-wrap'),
+  taskFilterAcceptor: document.getElementById('task-filter-acceptor'),
   taskFilterStatus: document.getElementById('task-filter-status'),
   taskFilterPriority: document.getElementById('task-filter-priority'),
   taskFilterApply: document.getElementById('task-filter-apply'),
   taskFilterReset: document.getElementById('task-filter-reset'),
+  taskFilterMyReview: document.getElementById('task-filter-my-review'),
   taskArchivedToggle: document.getElementById('task-archived-toggle'),
+  taskTemplatesWrap: document.getElementById('task-templates-wrap'),
+  taskTemplateForm: document.getElementById('task-template-form'),
+  taskTemplateTitle: document.getElementById('task-template-title'),
+  taskTemplateDescription: document.getElementById('task-template-description'),
+  taskTemplateAssigneeSearch: document.getElementById('task-template-assignee-search'),
+  taskTemplateAssignee: document.getElementById('task-template-assignee'),
+  taskTemplatePriority: document.getElementById('task-template-priority'),
+  taskTemplateSchedule: document.getElementById('task-template-schedule'),
+  taskTemplateWeekday: document.getElementById('task-template-weekday'),
+  taskTemplateDay: document.getElementById('task-template-day'),
+  taskTemplateHour: document.getElementById('task-template-hour'),
+  taskTemplateRefresh: document.getElementById('task-template-refresh'),
+  taskTemplateList: document.getElementById('task-template-list'),
   taskRequestForm: document.getElementById('task-request-form'),
+  taskRequestTargetSearch: document.getElementById('task-request-target-search'),
   taskRequestTarget: document.getElementById('task-request-target'),
   taskRequestTargetLoad: document.getElementById('task-request-target-load'),
   taskRequestTitle: document.getElementById('task-request-title'),
   taskRequestDescription: document.getElementById('task-request-description'),
   taskRequestPriority: document.getElementById('task-request-priority'),
+  taskRequestEstimateHours: document.getElementById('task-request-estimate-hours'),
   taskRequestDue: document.getElementById('task-request-due'),
+  taskRequestSearch: document.getElementById('task-request-search'),
   taskRequestFilterStatus: document.getElementById('task-request-filter-status'),
   taskRequestRefresh: document.getElementById('task-request-refresh'),
   taskRequestList: document.getElementById('task-request-list'),
   reportsRefresh: document.getElementById('reports-refresh'),
   reportsPeriod: document.getElementById('reports-period'),
   reportsExportJson: document.getElementById('reports-export-json'),
+  reportsExportHtml: document.getElementById('reports-export-html'),
   reportsExportPdf: document.getElementById('reports-export-pdf'),
   reportsSummary: document.getElementById('reports-summary'),
   reportsStatus: document.getElementById('reports-status'),
@@ -129,8 +170,12 @@ const E = {
   docFile: document.getElementById('doc-file'),
   docDescription: document.getElementById('doc-description'),
   docsSearch: document.getElementById('docs-search'),
+  docsTypeFilter: document.getElementById('docs-type-filter'),
   docList: document.getElementById('doc-list'),
   userForm: document.getElementById('user-form'),
+  userOpenCreate: document.getElementById('user-open-create'),
+  userCreateModal: document.getElementById('user-create-modal'),
+  userCreateClose: document.getElementById('user-create-close'),
   userHireDate: document.getElementById('user-hire-date'),
   userOrgUnit: document.getElementById('user-org-unit'),
   usersFilterOrgUnit: document.getElementById('users-filter-org-unit'),
@@ -144,8 +189,10 @@ const E = {
   addDepartmentBtn: document.getElementById('add-department-btn'),
   departmentsList: document.getElementById('departments-list'),
   auditList: document.getElementById('audit-list'),
+  auditSearch: document.getElementById('audit-search'),
   auditFilter: document.getElementById('audit-filter'),
   auditRefresh: document.getElementById('audit-refresh'),
+  auditExport: document.getElementById('audit-export'),
   securityAdminBlock: document.getElementById('security-admin-block'),
   securityForm: document.getElementById('security-form'),
   securitySaveBtn: document.getElementById('security-save-btn'),
@@ -217,6 +264,7 @@ const E = {
   notificationsViewMarkRead: document.getElementById('notifications-view-mark-read'),
   stats: document.getElementById('stats'),
   miniName: document.getElementById('mini-name'),
+  miniAvatar: document.getElementById('mini-avatar'),
   miniRole: document.getElementById('mini-role'),
   toast: document.getElementById('msg'),
 };
@@ -226,19 +274,25 @@ const state = {
   view: 'wall',
   search: '',
   docsSearch: '',
+  docsTypeFilter: 'all',
   friendsSearch: '',
   notificationsViewFilter: 'all',
   users: [],
   taskFilterUser: '',
+  taskFilterDepartment: '',
+  taskFilterAcceptor: '',
   taskFilterStatus: '',
   taskFilterPriority: '',
+  taskFilterMyReview: false,
   taskRequestFilterStatus: '',
+  taskRequestSearch: '',
   showArchivedTasks: false,
   departments: [],
   orgUnits: [],
   editingPostId: null,
   editingProfilePostId: null,
   auditItems: [],
+  auditSearch: '',
   userFilters: {
     orgUnit: '',
     role: '',
@@ -254,6 +308,7 @@ const state = {
   orgHeadUnitId: null,
   orgHeadCurrentHeadId: null,
   securitySessionsExpanded: false,
+  profileSessionsExpanded: false,
   securityMenuOpen: true,
   profileFullNameInitial: '',
   profileBioInitial: '',
@@ -264,16 +319,19 @@ const state = {
   taskHistoryCache: {},
   taskWorkloadByUser: {},
   taskDepartmentsLoad: [],
+  taskTemplates: [],
   reportsData: null,
   reportsManagementData: null,
   reportsPeriod: 'week',
-  liveUpdatesTimer: null,
+  notificationStream: null,
+  notificationStreamReconnectTimer: null,
   liveUpdatesBusy: false,
   inactivityTimer: null,
   inactivityBound: false,
   lastUserActivityTs: 0,
   reauthRequired: false,
   historyBound: false,
+  menuCollapsed: false,
 };
 
 const ROLE_LABELS = {
@@ -501,6 +559,15 @@ function formatDateOnly(value) {
   }).format(dt);
 }
 
+function toDatetimeLocalValue(value) {
+  if (!value) return '';
+  const dt = new Date(value);
+  if (!Number.isFinite(dt.getTime())) return '';
+  const offsetMs = dt.getTimezoneOffset() * 60000;
+  const local = new Date(dt.getTime() - offsetMs);
+  return local.toISOString().slice(0, 16);
+}
+
 function roleLabel(value) {
   return ROLE_LABELS[value] || value;
 }
@@ -592,7 +659,7 @@ function getSecurityFormValues() {
     password_require_upper: Boolean(E.secRequireUpper.checked),
     force_password_change_all: Boolean(E.secForcePassAll?.checked),
     password_require_digit: Boolean(E.secRequireDigit.checked),
-    single_session_per_user: Boolean(E.secSingleSession.checked),
+    single_session_per_user: false,
     monitor_enforce_mode: Boolean(E.secMonitorEnforce.checked),
   };
 }
@@ -620,6 +687,58 @@ function fileToBase64(file) {
 function closeTransientOverlays() {
   E.optionsModal?.classList.add('hidden');
   E.securityAttemptsModal?.classList.add('hidden');
+  E.taskCreateModal?.classList.add('hidden');
+  E.taskFiltersModal?.classList.add('hidden');
+  E.taskTemplatesModal?.classList.add('hidden');
+  E.userCreateModal?.classList.add('hidden');
+}
+
+function setMenuCollapsed(collapsed) {
+  const next = Boolean(collapsed);
+  state.menuCollapsed = next;
+  document.body.classList.toggle('menu-collapsed', next);
+  if (E.menuToggle) {
+    E.menuToggle.textContent = next ? '☰ Показать меню' : '✕ Скрыть меню';
+    E.menuToggle.title = next ? 'Показать меню' : 'Скрыть меню';
+  }
+  localStorage.setItem('cw_menu_collapsed', next ? '1' : '0');
+}
+
+function userInitials(fullName) {
+  const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0].slice(0, 1)}${parts[1].slice(0, 1)}`.toUpperCase();
+}
+
+function initMenuState() {
+  const saved = localStorage.getItem('cw_menu_collapsed') === '1';
+  setMenuCollapsed(saved);
+}
+
+function filterSelectOptionsByText(selectEl, query) {
+  if (!selectEl) return;
+  const q = String(query || '').trim().toLowerCase();
+  const options = Array.from(selectEl.options || []);
+  let visibleCount = 0;
+  options.forEach((opt, idx) => {
+    if (idx === 0 && !q) {
+      opt.hidden = false;
+      visibleCount += 1;
+      return;
+    }
+    const hit = !q || String(opt.textContent || '').toLowerCase().includes(q);
+    opt.hidden = !hit;
+    if (hit) visibleCount += 1;
+  });
+  if (selectEl.selectedOptions?.[0]?.hidden) {
+    const firstVisible = options.find((x) => !x.hidden);
+    if (firstVisible) selectEl.value = firstVisible.value;
+  }
+  if (!visibleCount) {
+    const fallback = options[0];
+    if (fallback) fallback.hidden = false;
+  }
 }
 
 function isValidDueDateLocal(value) {
@@ -757,12 +876,14 @@ function renderNav() {
   navItems().forEach((item) => {
     const btn = document.createElement('button');
     btn.className = 'nav-item';
+    btn.title = item.label;
+    btn.setAttribute('aria-label', item.label);
 
     if (item.children?.length) {
       const expanded = state.securityMenuOpen;
       btn.classList.add('nav-parent');
       btn.classList.toggle('active', isSecurityView(state.view));
-      btn.innerHTML = `<span>${esc(item.label)}</span><span>${expanded ? '▾' : '▸'}</span>`;
+      btn.innerHTML = `<span>${esc(item.label)}</span><span class="nav-chevron">${expanded ? '▾' : '▸'}</span>`;
       btn.onclick = async () => {
         const willOpen = !state.securityMenuOpen;
         state.securityMenuOpen = willOpen;
@@ -785,6 +906,7 @@ function renderNav() {
           const childBtn = document.createElement('button');
           childBtn.className = 'nav-item nav-subitem';
           childBtn.classList.toggle('active', state.view === child.id);
+          childBtn.title = child.label;
           childBtn.innerHTML = `<span>${esc(child.label)}</span>`;
           childBtn.onclick = () => setView(child.id);
           sub.appendChild(childBtn);
@@ -838,6 +960,7 @@ async function setView(view, options = {}) {
   document.querySelectorAll('.view').forEach((x) => x.classList.add('hidden'));
   const target = document.getElementById(`view-${targetView}`);
   if (target) target.classList.remove('hidden');
+  document.body.classList.toggle('reports-wide', targetView === 'reports');
   E.postSearch.classList.toggle('hidden', targetView !== 'wall');
   renderNav();
 

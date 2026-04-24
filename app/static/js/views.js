@@ -66,12 +66,16 @@ async function openPublicProfile(userId) {
   const orgText = p.org_unit_id
     ? `Подразделение: ${orgUnitLinkHtml(p.org_unit_id, p.org_unit_name || 'Подразделение')}`
     : 'Подразделение не указано';
+  const headUnitsText = p.is_org_head && p.headed_units_names
+    ? `Руководит подразделениями: ${esc(p.headed_units_names)}`
+    : '';
   E.publicProfileCard.innerHTML = `
     <div class="user">
       <strong>${userLinkHtml(p.id, p.full_name, p.username)}</strong>
-      <div>${roleLabel(p.role || 'employee')}${p.department ? ` • ${esc(departmentLabel(p.department))}` : ''}</div>
+      <div>${userRoleDisplay(p)}${p.department ? ` • ${esc(departmentLabel(p.department))}` : ''}</div>
       <div>${esc(p.bio || 'О себе ничего не указано')}</div>
       <small>${orgText}</small>
+      ${headUnitsText ? `<small>${headUnitsText}</small>` : ''}
       <small>${hireText}</small>
       <small>${statusText[status] || ''}</small>
       <div class="row">
@@ -505,19 +509,24 @@ async function loadProfile() {
   state.profileFullNameInitial = (data.profile.full_name || '').trim();
   E.profileBio.value = data.profile.bio || '';
   state.profileBioInitial = (data.profile.bio || '').trim();
-  E.profileRoleInfo.textContent = `Роль: ${roleLabel(data.profile.role)}`;
-  E.profileWorkInfo.textContent = `Должность: ${esc(data.profile.position || 'не указана')}`;
+  E.profileRoleInfo.classList.add('hidden');
+  E.profileHr.classList.add('hidden');
+  E.profileWorkInfo.classList.remove('hidden');
   const hireDateText = data.profile.hire_date ? formatDateOnly(`${data.profile.hire_date}T00:00:00`) : 'не указана';
-  E.profileHr.textContent = `Кадровая: принят(а) ${hireDateText}`;
+  E.profileHr.textContent = '';
   const orgId = Number(data.profile.org_unit_id || 0);
   const orgName = data.profile.org_unit_name
     || state.orgUnits.find((u) => Number(u.id) === orgId)?.name
     || '';
-  E.profileOrgLink.innerHTML = orgId > 0
-    ? `Подразделение: ${orgUnitLinkHtml(orgId, orgName || 'Подразделение')}`
-    : 'Подразделение не указано';
+  const orgHtml = orgId > 0
+    ? orgUnitLinkHtml(orgId, orgName || 'Подразделение')
+    : 'не указано';
+  E.profileOrgLink.innerHTML = '';
+  E.profileWorkInfo.innerHTML = `<small class="meta-inline"><span><strong>Подразделение:</strong> ${orgHtml}</span><span><strong>Должность:</strong> ${esc(data.profile.position || 'не указана')}</span><span><strong>Кадровая:</strong> принят(а) ${esc(hireDateText)}</span><span><strong>Роль:</strong> ${esc(roleLabel(data.profile.role))}</span></small>`;
   bindOrgLinks(E.profileOrgLink);
+  bindOrgLinks(E.profileWorkInfo);
   syncProfileSaveVisibility();
+  await loadProfileSessions();
   if (state.user.role === 'admin') {
     E.profilePostsBlock.classList.add('hidden');
   } else {
@@ -542,7 +551,7 @@ function reportBarCard(title, rows, labelFn, valueKey, color = '#2f5f93') {
   card.className = 'task report-card';
   card.innerHTML = `<strong>${esc(title)}</strong>`;
   const body = document.createElement('div');
-  body.className = 'stack';
+  body.className = 'stack report-scroll';
   const safeRows = (rows || []).filter((x) => Number(x?.[valueKey] || 0) > 0);
   if (!safeRows.length) {
     body.innerHTML = '<div class="hint">Нет данных.</div>';
@@ -589,12 +598,101 @@ function reportSummaryCards(summary) {
   return wrap;
 }
 
+function reportInsightsCard(summary, management) {
+  const openTasks = Number(summary?.open_tasks || 0);
+  const overdueTasks = Number(summary?.overdue_tasks || 0);
+  const pendingReview = Number(summary?.pending_review_tasks || 0);
+  const created = Number(management?.plan_fact?.created || 0);
+  const completed = Number(management?.plan_fact?.completed || 0);
+  const completionRate = created > 0 ? Math.round((completed / created) * 100) : Number(management?.plan_fact?.completion_rate || 0);
+  const overdueShare = openTasks > 0 ? Math.round((overdueTasks / openTasks) * 100) : 0;
+  const reviewShare = openTasks > 0 ? Math.round((pendingReview / openTasks) * 100) : 0;
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = `
+    <strong>Сводка по процессу</strong>
+    <div class="report-insight-grid">
+      <div class="report-insight"><small>Процент закрытия в периоде</small><div><strong>${completionRate}%</strong></div></div>
+      <div class="report-insight"><small>Доля просроченных среди открытых</small><div><strong>${overdueShare}%</strong></div></div>
+      <div class="report-insight"><small>Доля задач на проверке</small><div><strong>${reviewShare}%</strong></div></div>
+      <div class="report-insight"><small>Создано / закрыто</small><div><strong>${created} / ${completed}</strong></div></div>
+    </div>
+  `;
+  return card;
+}
+
+function reportWeeklyChartCard(rows) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Динамика за недели</strong>';
+  const body = document.createElement('div');
+  body.className = 'report-line-chart report-scroll';
+  const safeRows = (rows || []).slice(-10);
+  if (!safeRows.length) {
+    body.innerHTML = '<div class="hint">Нет данных.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  const maxVal = Math.max(
+    ...safeRows.map((r) => Math.max(Number(r.overdue || 0), Number(r.pending_review || 0), Number(r.security_incidents_7d || 0))),
+    1,
+  );
+  safeRows.forEach((r) => {
+    const overdue = Number(r.overdue || 0);
+    const pending = Number(r.pending_review || 0);
+    const incidents = Number(r.security_incidents_7d || 0);
+    const line = document.createElement('div');
+    line.className = 'report-line-row';
+    line.innerHTML = `
+      <span class="report-line-label">${esc((r.period || '').slice(5) || r.period || '-')}</span>
+      <div>
+        <div class="report-line-track"><div class="report-line-fill" style="width:${Math.max(4, Math.round((overdue / maxVal) * 100))}%; background:#c74c4c"></div></div>
+        <div class="report-line-track" style="margin-top:4px"><div class="report-line-fill" style="width:${Math.max(4, Math.round((pending / maxVal) * 100))}%; background:#2f5f93"></div></div>
+        <div class="report-line-track" style="margin-top:4px"><div class="report-line-fill" style="width:${Math.max(4, Math.round((incidents / maxVal) * 100))}%; background:#7a4f9e"></div></div>
+      </div>
+      <small>П:${pending} • Пр:${overdue} • ИБ:${incidents}</small>
+    `;
+    body.appendChild(line);
+  });
+  card.appendChild(body);
+  return card;
+}
+
+function reportDepartmentHealthCard(rows) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Здоровье отделов</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack report-scroll';
+  const safe = (rows || []).slice(0, 12);
+  if (!safe.length) {
+    body.innerHTML = '<div class="hint">Нет данных.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  safe.forEach((r) => {
+    const open = Number(r.open_tasks || 0);
+    const overdue = Number(r.overdue_tasks || 0);
+    const pending = Number(r.pending_review || 0);
+    const risk = open > 0 ? Math.round((overdue / open) * 100) : 0;
+    const row = document.createElement('div');
+    row.className = 'report-trend-line';
+    row.innerHTML = `
+      <small>${esc(r.department || 'Без отдела')}</small>
+      <small>Открыто: ${open} • Просрочено: ${overdue} • На проверке: ${pending} • Риск: ${risk}%</small>
+    `;
+    body.appendChild(row);
+  });
+  card.appendChild(body);
+  return card;
+}
+
 function reportTrendCard(rows) {
   const card = document.createElement('div');
   card.className = 'task report-card';
   card.innerHTML = '<strong>Недельный тренд</strong>';
   const body = document.createElement('div');
-  body.className = 'stack';
+  body.className = 'stack report-scroll';
   if (!rows?.length) {
     body.innerHTML = '<div class="hint">Недостаточно данных по неделям.</div>';
     card.appendChild(body);
@@ -618,7 +716,7 @@ function reportMonthlyCard(rows) {
   card.className = 'task report-card';
   card.innerHTML = '<strong>Помесячный тренд</strong>';
   const body = document.createElement('div');
-  body.className = 'stack';
+  body.className = 'stack report-scroll';
   if (!rows?.length) {
     body.innerHTML = '<div class="hint">Недостаточно данных по месяцам.</div>';
     card.appendChild(body);
@@ -640,7 +738,7 @@ function reportMonthlyCard(rows) {
 function reportKanbanCard(kanban) {
   const card = document.createElement('div');
   card.className = 'task report-card';
-  card.innerHTML = '<strong>Kanban и WIP-лимиты</strong>';
+  card.innerHTML = '<strong>Этапы задач и лимиты нагрузки</strong>';
   const body = document.createElement('div');
   body.className = 'stack';
   const columns = Array.isArray(kanban?.columns) ? kanban.columns : [];
@@ -679,15 +777,15 @@ function reportKanbanCard(kanban) {
 function reportSlaCard(sla) {
   const card = document.createElement('div');
   card.className = 'task report-card';
-  card.innerHTML = '<strong>SLA / MTTR / Lead / Cycle</strong>';
+  card.innerHTML = '<strong>Сроки и скорость исполнения</strong>';
   const body = document.createElement('div');
   body.className = 'stack';
   body.innerHTML = `
     <div class="task"><small>Просрочено (открытых): ${Number(sla?.overdue_open || 0)}</small></div>
     <div class="task"><small>Дедлайн в ближайшие 24ч: ${Number(sla?.due_next_24h || 0)}</small></div>
-    <div class="task"><small>Lead time (90д), ч: ${Number(sla?.avg_lead_hours_90d || 0)}</small></div>
-    <div class="task"><small>Cycle time (90д), ч: ${Number(sla?.avg_cycle_hours_90d || 0)}</small></div>
-    <div class="task"><small>MTTR после доработки (90д), ч: ${Number(sla?.mttr_hours_90d || 0)}</small></div>
+    <div class="task"><small>Среднее время от постановки до закрытия (90д), ч: ${Number(sla?.avg_lead_hours_90d || 0)}</small></div>
+    <div class="task"><small>Среднее время активной работы (90д), ч: ${Number(sla?.avg_cycle_hours_90d || 0)}</small></div>
+    <div class="task"><small>Среднее время исправления после возврата (90д), ч: ${Number(sla?.mttr_hours_90d || 0)}</small></div>
   `;
   card.appendChild(body);
   return card;
@@ -702,9 +800,9 @@ function reportPlanFactCard(planFact) {
   body.innerHTML = `
     <div class="task"><small>Период: ${esc(planFact?.period === 'month' ? 'месяц' : 'неделя')}</small></div>
     <div class="task"><small>Создано: ${Number(planFact?.created || 0)} | Закрыто: ${Number(planFact?.completed || 0)} | Доработок: ${Number(planFact?.rework || 0)}</small></div>
-    <div class="task"><small>Completion rate: ${Number(planFact?.completion_rate || 0)}%</small></div>
-    <div class="task"><small>7 дней: создано ${Number(planFact?.weekly?.created || 0)}, закрыто ${Number(planFact?.weekly?.completed || 0)}, доработок ${Number(planFact?.weekly?.rework || 0)}</small></div>
-    <div class="task"><small>30 дней: создано ${Number(planFact?.monthly?.created || 0)}, закрыто ${Number(planFact?.monthly?.completed || 0)}, доработок ${Number(planFact?.monthly?.rework || 0)}</small></div>
+    <div class="task"><small>Доля закрытия: ${Number(planFact?.completion_rate || 0)}%</small></div>
+    <div class="task"><small>7 дней: создано ${Number(planFact?.weekly?.created || 0)}, закрыто ${Number(planFact?.weekly?.completed || 0)}, доработок ${Number(planFact?.weekly?.rework || 0)}, план/факт часов ${Number(planFact?.weekly?.estimate_hours || 0)} / ${Number(planFact?.weekly?.spent_hours || 0)}</small></div>
+    <div class="task"><small>30 дней: создано ${Number(planFact?.monthly?.created || 0)}, закрыто ${Number(planFact?.monthly?.completed || 0)}, доработок ${Number(planFact?.monthly?.rework || 0)}, план/факт часов ${Number(planFact?.monthly?.estimate_hours || 0)} / ${Number(planFact?.monthly?.spent_hours || 0)}</small></div>
   `;
   card.appendChild(body);
   return card;
@@ -715,7 +813,7 @@ function reportCapacityCard(capacity) {
   card.className = 'task report-card';
   card.innerHTML = '<strong>Емкость сотрудников</strong>';
   const body = document.createElement('div');
-  body.className = 'stack';
+  body.className = 'stack report-scroll';
   const summary = capacity?.summary || {};
   body.innerHTML = `
     <div class="task"><small>Всего сотрудников в контуре: ${Number(summary.users_total || 0)}</small></div>
@@ -728,11 +826,12 @@ function reportCapacityCard(capacity) {
     return card;
   }
   list.forEach((it) => {
+    const utilizationPct = Math.round(Number(it.utilization || 0) * 1000) / 10;
     const row = document.createElement('div');
     row.className = 'report-trend-line';
     row.innerHTML = `
       <small>${userLinkHtml(it.id, it.full_name, it.username)} • ${esc(it.department || 'Без отдела')}</small>
-      <small>Нагрузка ${Number(it.estimated_open_hours || 0)}ч / Емкость ${Number(it.capacity_hours_week || 0)}ч • Utilization ${Number(it.utilization || 0)} • Риск ${esc(it.risk || '-')}</small>
+      <small>План ${Number(it.estimated_open_hours || 0)}ч, факт ${Number(it.spent_open_hours || 0)}ч / Недельная емкость ${Number(it.capacity_hours_week || 0)}ч • Загрузка ${utilizationPct}% • Риск ${esc(it.risk || '-')}</small>
     `;
     bindProfileLinks(row);
     body.appendChild(row);
@@ -762,12 +861,49 @@ function fillReportsManagementOptions(management) {
   }
 }
 
+async function loadProfileSessions() {
+  if (!E.profileSessionsList) return;
+  const sessions = await api('/api/security/sessions');
+  E.profileSessionsList.innerHTML = '';
+  if (E.profileSessionsToggle) {
+    E.profileSessionsToggle.textContent = state.profileSessionsExpanded
+      ? `Скрыть активные сессии (${sessions.items.length})`
+      : `Показать активные сессии (${sessions.items.length})`;
+  }
+  if (E.profileSessionsWrap) {
+    E.profileSessionsWrap.classList.toggle('hidden', !state.profileSessionsExpanded);
+  }
+  if (!sessions.items.length) {
+    E.profileSessionsList.innerHTML = '<div class="hint">Активных сессий не найдено.</div>';
+    return;
+  }
+  sessions.items.forEach((it) => {
+    const div = document.createElement('div');
+    div.className = 'task';
+    const uaShort = it.user_agent ? `${String(it.user_agent).slice(0, 96)}${String(it.user_agent).length > 96 ? '...' : ''}` : 'не указан';
+    div.innerHTML = `
+      <strong>${it.is_current ? 'Текущая сессия' : 'Дополнительная сессия'}</strong>
+      <div><small>Создана: ${formatDateTime(it.created_at)} | Истекает: ${formatDateTime(it.expires_at)}</small></div>
+      <div><small>IP: ${esc(it.ip_address || '-')} | Device: ${esc(it.device_id || '-')}</small></div>
+      <div><small>UA: ${esc(uaShort)}</small></div>
+      ${it.is_current ? '<small>Эта сессия используется сейчас.</small>' : '<button class="ghost" data-revoke>Завершить сессию</button>'}
+    `;
+    div.querySelector('[data-revoke]')?.addEventListener('click', async () => {
+      await api(`/api/security/sessions/${it.session_id}`, { method: 'DELETE' });
+      toast('Сессия завершена');
+      await loadProfileSessions();
+      if (state.view === 'security') await loadSecurity();
+    });
+    E.profileSessionsList.appendChild(div);
+  });
+}
+
 function reportGoalsCard(goals, management) {
   const card = document.createElement('div');
   card.className = 'task report-card';
   card.innerHTML = '<strong>Цели и прогресс</strong>';
   const body = document.createElement('div');
-  body.className = 'stack';
+  body.className = 'stack report-scroll';
   const summary = goals?.summary || {};
   body.innerHTML = `
     <div class="task"><small>Всего: ${Number(summary.total || 0)} • Активных: ${Number(summary.active || 0)} • Завершенных: ${Number(summary.completed || 0)}</small></div>
@@ -846,7 +982,7 @@ function reportRisksCard(risks) {
   card.className = 'task report-card';
   card.innerHTML = '<strong>Реестр рисков</strong>';
   const body = document.createElement('div');
-  body.className = 'stack';
+  body.className = 'stack report-scroll';
   const summary = risks?.summary || {};
   body.innerHTML = `
     <div class="task"><small>Всего: ${Number(summary.total || 0)} • Открыто: ${Number(summary.open || 0)} • Высокий риск: ${Number(summary.high_open || 0)} • Срок ≤72ч: ${Number(summary.due_soon_72h || 0)}</small></div>
@@ -862,7 +998,7 @@ function reportRisksCard(risks) {
     row.className = 'task';
     row.innerHTML = `
       <strong>${esc(r.title)}</strong>
-      <div><small>Задача: ${esc(r.task_title || '-')} | Score: ${Number(r.risk_score || 0)} (${Number(r.probability || 0)}x${Number(r.impact || 0)})</small></div>
+      <div><small>Задача: ${esc(r.task_title || '-')} | Уровень риска: ${Number(r.risk_score || 0)} (${Number(r.probability || 0)}x${Number(r.impact || 0)})</small></div>
       <div><small>Владелец: ${r.owner_user_id ? userLinkHtml(r.owner_user_id, r.owner_name || 'Пользователь', r.owner_username || '') : 'не назначен'} | Дедлайн реакции: ${r.response_deadline ? esc(formatDateTime(r.response_deadline)) : '-'}</small></div>
       <div class="row">
         <select data-risk-status>
@@ -923,6 +1059,7 @@ async function loadReports() {
   E.reportsRisks.innerHTML = '';
 
   E.reportsSummary.appendChild(reportSummaryCards(data.summary || {}));
+  E.reportsSummary.appendChild(reportInsightsCard(data.summary || {}, management || {}));
   E.reportsStatus.appendChild(reportBarCard(
     'Распределение задач по статусам',
     data.status_breakdown || [],
@@ -952,6 +1089,8 @@ async function loadReports() {
     '#7a4f9e',
   ));
   E.reportsTrend.appendChild(reportTrendCard(data.weekly_trend || []));
+  E.reportsTrend.appendChild(reportWeeklyChartCard(data.weekly_trend || []));
+  E.reportsDepartments.appendChild(reportDepartmentHealthCard(data.department_workload || []));
   E.reportsMonthly.appendChild(reportMonthlyCard(data.monthly_trend || []));
 
   E.reportsKanban.appendChild(reportKanbanCard(management.kanban || {}));
@@ -963,20 +1102,37 @@ async function loadReports() {
   fillReportsManagementOptions(management || {});
 }
 
-function notificationNode(item) {
+function notificationNode(item, opts = {}) {
+  const allowMarkRead = Boolean(opts.allowMarkRead);
+  const onMarkRead = typeof opts.onMarkRead === 'function' ? opts.onMarkRead : null;
   const div = document.createElement('div');
   div.className = 'task';
   const created = item.created_at ? formatDateTime(item.created_at) : '';
   const status = item.is_read ? 'прочитано' : 'новое';
+  const controls = allowMarkRead && !item.is_read
+    ? '<div class="row"><button data-mark-read class="ghost" type="button">Прочитано</button></div>'
+    : '';
   div.innerHTML = `
     <strong>${esc(item.title || 'Уведомление')}</strong>
     <div>${esc(item.message || '')}</div>
     <small>${esc(created)} • ${esc(status)}</small>
+    ${controls}
   `;
+  const markBtn = div.querySelector('[data-mark-read]');
+  if (markBtn && onMarkRead) {
+    markBtn.onclick = async () => {
+      markBtn.disabled = true;
+      try {
+        await onMarkRead(item);
+      } finally {
+        markBtn.disabled = false;
+      }
+    };
+  }
   return div;
 }
 
-function renderNotificationsList(target, items, emptyText, limit = 0) {
+function renderNotificationsList(target, items, emptyText, limit = 0, opts = {}) {
   if (!target) return;
   target.innerHTML = '';
   const list = limit > 0 ? items.slice(0, limit) : items;
@@ -984,7 +1140,7 @@ function renderNotificationsList(target, items, emptyText, limit = 0) {
     target.innerHTML = `<div class="hint">${esc(emptyText)}</div>`;
     return;
   }
-  list.forEach((it) => target.appendChild(notificationNode(it)));
+  list.forEach((it) => target.appendChild(notificationNode(it, opts)));
 }
 
 async function loadNotifications() {
@@ -994,7 +1150,20 @@ async function loadNotifications() {
   state.notificationsUnread = Number(data.unread || state.notifications.length || 0);
   state.badges.notifications = state.notificationsUnread;
   renderNav();
-  renderNotificationsList(E.notificationsList, state.notifications, 'Непрочитанных уведомлений нет.', 8);
+  renderNotificationsList(
+    E.notificationsList,
+    state.notifications,
+    'Непрочитанных уведомлений нет.',
+    8,
+    {
+      allowMarkRead: true,
+      onMarkRead: async (item) => {
+        await api('/api/notifications/read', { method: 'POST', body: JSON.stringify({ ids: [Number(item.id)] }) });
+        await loadNotifications();
+        if (state.view === 'notifications') await loadNotificationsPage();
+      },
+    },
+  );
   E.notificationsMarkRead.classList.toggle('hidden', state.notificationsUnread <= 0);
 }
 
@@ -1010,7 +1179,14 @@ async function loadNotificationsPage() {
   const emptyText = unreadOnly
     ? 'Непрочитанных уведомлений нет.'
     : 'История уведомлений пока пуста.';
-  renderNotificationsList(E.notificationsViewList, items, emptyText, 0);
+  renderNotificationsList(E.notificationsViewList, items, emptyText, 0, {
+    allowMarkRead: true,
+    onMarkRead: async (item) => {
+      await api('/api/notifications/read', { method: 'POST', body: JSON.stringify({ ids: [Number(item.id)] }) });
+      await loadNotificationsPage();
+      await loadNotifications();
+    },
+  });
   E.notificationsViewMarkRead.classList.toggle('hidden', state.notificationsUnread <= 0);
 }
 
@@ -1052,18 +1228,101 @@ function workloadText(w) {
   const active = Number(w.active_tasks || 0);
   const pending = Number(w.pending_review_tasks || 0);
   const overdue = Number(w.overdue_tasks || 0);
-  return `Активных: ${active}, на проверке: ${pending}, просрочено: ${overdue}`;
+  const estimate = Number(w.estimate_open_hours || 0);
+  const spent = Number(w.spent_open_hours || 0);
+  return `Активных: ${active}, на проверке: ${pending}, просрочено: ${overdue}, план/факт: ${estimate}ч / ${spent}ч`;
+}
+
+function userRoleDisplay(userObj) {
+  if (Boolean(userObj?.is_org_head)) return 'Начальник подразделения';
+  return roleLabel(userObj?.role || 'employee');
 }
 
 function applyTaskAssigneeOptionLabels() {
-  if (!E.taskAssignee) return;
-  Array.from(E.taskAssignee.options || []).forEach((opt) => {
-    const uid = Number(opt.value || 0);
-    const baseUser = state.users.find((u) => Number(u.id) === uid);
-    if (!baseUser) return;
-    const wl = state.taskWorkloadByUser[String(uid)] || {};
-    opt.textContent = `${baseUser.full_name} (@${baseUser.username}) — ${workloadText(wl)}`;
+  const applyToSelect = (selectEl) => {
+    if (!selectEl) return;
+    Array.from(selectEl.options || []).forEach((opt) => {
+      const uid = Number(opt.value || 0);
+      const baseUser = state.users.find((u) => Number(u.id) === uid);
+      if (!baseUser) return;
+      const wl = state.taskWorkloadByUser[String(uid)] || {};
+      opt.textContent = `${baseUser.full_name} (@${baseUser.username}) — ${workloadText(wl)}`;
+    });
+  };
+  applyToSelect(E.taskAssignee);
+  applyToSelect(E.taskTemplateAssignee);
+}
+
+function updateTaskTemplateScheduleControls() {
+  if (!E.taskTemplateSchedule || !E.taskTemplateWeekday || !E.taskTemplateDay) return;
+  const schedule = E.taskTemplateSchedule.value || 'weekly';
+  const isWeekly = schedule === 'weekly';
+  E.taskTemplateWeekday.classList.toggle('hidden', !isWeekly);
+  E.taskTemplateDay.classList.toggle('hidden', isWeekly);
+}
+
+function taskTemplateScheduleLabel(t) {
+  if (t.schedule_type === 'weekly') {
+    const names = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+    const idx = Number(t.weekday ?? -1);
+    const day = idx >= 0 && idx <= 6 ? names[idx] : '?';
+    return `Еженедельно (${day}, ${String(t.due_hour).padStart(2, '0')}:00)`;
+  }
+  return `Ежемесячно (${Number(t.day_of_month || 1)} числа, ${String(t.due_hour).padStart(2, '0')}:00)`;
+}
+
+function taskTemplateNode(t) {
+  const div = document.createElement('div');
+  div.className = 'task';
+  div.innerHTML = `
+    <strong>${esc(t.title)}</strong>
+    <div>${esc(t.description || '')}</div>
+    <small>Исполнитель: ${userLinkHtml(t.assigned_to, t.assigned_name, t.assigned_username)} | Приоритет: ${priorityLabel(t.priority)} | Расписание: ${esc(taskTemplateScheduleLabel(t))}</small>
+    <div><small>Статус: ${t.is_active ? 'активен' : 'отключен'} | Последний период: ${esc(t.last_period_key || '—')}</small></div>
+    <div class="row">
+      <button data-run type="button">Создать задачу сейчас</button>
+      <button data-toggle class="ghost" type="button">${t.is_active ? 'Отключить' : 'Включить'}</button>
+      <button data-del class="ghost" type="button">Удалить</button>
+    </div>
+  `;
+  bindProfileLinks(div);
+  div.querySelector('[data-run]')?.addEventListener('click', async () => {
+    await api(`/api/task-templates/${t.id}/run`, { method: 'POST' });
+    toast('Задача создана из шаблона');
+    await loadTasks();
+    await loadStats();
   });
+  div.querySelector('[data-toggle]')?.addEventListener('click', async () => {
+    await api(`/api/task-templates/${t.id}`, { method: 'PATCH', body: JSON.stringify({ is_active: !t.is_active }) });
+    await loadTaskTemplates();
+  });
+  div.querySelector('[data-del]')?.addEventListener('click', async () => {
+    if (!confirm('Удалить шаблон регулярной задачи?')) return;
+    await api(`/api/task-templates/${t.id}`, { method: 'DELETE' });
+    await loadTaskTemplates();
+  });
+  return div;
+}
+
+async function loadTaskTemplates() {
+  if (!E.taskTemplatesWrap || !E.taskTemplateList) return;
+  if (state.user?.role !== 'admin') {
+    E.taskTemplatesWrap.classList.add('hidden');
+    return;
+  }
+  E.taskTemplatesWrap.classList.remove('hidden');
+  updateTaskTemplateScheduleControls();
+  const data = await api('/api/task-templates');
+  state.taskTemplates = data.items || [];
+  E.taskTemplateList.innerHTML = '';
+  if (!state.taskTemplates.length) {
+    const empty = document.createElement('div');
+    empty.className = 'hint';
+    empty.textContent = 'Шаблонов пока нет.';
+    E.taskTemplateList.appendChild(empty);
+    return;
+  }
+  state.taskTemplates.forEach((t) => E.taskTemplateList.appendChild(taskTemplateNode(t)));
 }
 
 function updateTaskAssigneeLoadHint() {
@@ -1135,6 +1394,12 @@ function taskNode(t) {
   div.className = 'task';
   const isEmployeeEditor = t.can_edit && state.user.role !== 'admin';
   const isAdminEditor = t.can_edit && state.user.role === 'admin';
+  const acceptorOptions = state.user.role === 'admin'
+    ? state.users
+      .filter((u) => u.is_active)
+      .map((u) => `<option value="${Number(u.id)}" ${Number(t.acceptor_id || 0) === Number(u.id) ? 'selected' : ''}>${esc(u.full_name)} (@${esc(u.username)})</option>`)
+      .join('')
+    : '';
   const employeeCurrentState = ['in_progress', 'pending_review'].includes(t.status)
     ? ''
     : `<option value="${esc(t.status)}" selected disabled>${statusLabel(t.status)}</option>`;
@@ -1146,8 +1411,10 @@ function taskNode(t) {
           <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>${statusLabel('in_progress')}</option>
           <option value="pending_review" ${t.status === 'pending_review' ? 'selected' : ''}>${statusLabel('pending_review')}</option>
         </select>
+        <input data-spent-hours type="number" min="0" max="500" step="0.5" value="${Number(t.spent_hours || 0)}" placeholder="Факт, ч" />
         <textarea data-executor-comment placeholder="Комментарий о выполнении (обязателен при отправке на проверку)">${esc(t.executor_comment || '')}</textarea>
         <button data-save class="hidden">Сохранить</button>
+        ${t.status === 'overdue' ? '<button data-send-overdue class="ghost" type="button">Отправить просроченную на проверку</button>' : ''}
       </div>
     `
     : '';
@@ -1162,22 +1429,30 @@ function taskNode(t) {
         <option value="rework" ${t.status === 'rework' ? 'selected' : ''}>${statusLabel('rework')}</option>
         <option value="archived" ${t.status === 'archived' ? 'selected' : ''}>${statusLabel('archived')}</option>
       </select>
+      <select data-acceptor>${acceptorOptions}</select>
+      <input data-estimate-hours type="number" min="0" max="500" step="0.5" value="${Number(t.estimate_hours || 0)}" placeholder="План, ч" />
+      <input data-spent-hours type="number" min="0" max="500" step="0.5" value="${Number(t.spent_hours || 0)}" placeholder="Факт, ч" />
       <button data-save class="ghost hidden">Сохранить</button>
     `
     : '';
 
   const reviewerLine = t.reviewer_name
-    ? `<div><small>Проверил: ${userLinkHtml(t.reviewer_id, t.reviewer_name)}</small></div>`
+    ? `<small class="meta-inline"><span><strong>Проверил:</strong> ${userLinkHtml(t.reviewer_id, t.reviewer_name)}</span></small>`
     : '';
   div.innerHTML = `
     <strong>${esc(t.title)}</strong>
     <div>${esc(t.description)}</div>
-    <small>Исполнитель: ${userLinkHtml(t.assigned_to, t.assigned_name)} | Приоритет: ${priorityLabel(t.priority)} | Статус: ${statusLabel(t.status)}</small>
-    <div><small>Поставил задачу: ${userLinkHtml(t.creator_id, t.creator_name)}</small></div>
-    <div><small>Проверяющий: ${userLinkHtml(t.acceptor_id, t.acceptor_name)}</small></div>
+    <small class="meta-inline">
+      <span><strong>Исполнитель:</strong> ${userLinkHtml(t.assigned_to, t.assigned_name)}</span>
+      <span><strong>Приоритет:</strong> ${priorityLabel(t.priority)}</span>
+      <span><strong>Статус:</strong> ${statusLabel(t.status)}</span>
+      <span><strong>Поставил:</strong> ${userLinkHtml(t.creator_id, t.creator_name)}</span>
+      <span><strong>Проверяющий:</strong> ${userLinkHtml(t.acceptor_id, t.acceptor_name)}</span>
+      <span><strong>План/факт:</strong> ${Number(t.estimate_hours || 0)}ч / ${Number(t.spent_hours || 0)}ч</span>
+    </small>
     ${reviewerLine}
-    ${t.executor_comment ? `<div><small>Отчет исполнителя: ${esc(t.executor_comment)}</small></div>` : ''}
-    ${t.review_comment ? `<div><small>Комментарий проверяющего: ${esc(t.review_comment)}</small></div>` : ''}
+    ${t.executor_comment ? `<small class="meta-inline"><span><strong>Отчет исполнителя:</strong> ${esc(t.executor_comment)}</span></small>` : ''}
+    ${t.review_comment ? `<small class="meta-inline"><span><strong>Комментарий проверяющего:</strong> ${esc(t.review_comment)}</span></small>` : ''}
     <div class="row">
       ${employeeControls}
       ${adminControls}
@@ -1189,35 +1464,81 @@ function taskNode(t) {
   `;
   bindProfileLinks(div);
   const statusSelect = div.querySelector('[data-status]');
+  const acceptorSelect = div.querySelector('[data-acceptor]');
+  const spentHoursInput = div.querySelector('[data-spent-hours]');
+  const estimateHoursInput = div.querySelector('[data-estimate-hours]');
   const executorCommentInput = div.querySelector('[data-executor-comment]');
   const saveBtn = div.querySelector('[data-save]');
   const initialStatus = statusSelect?.value || '';
+  const initialAcceptor = acceptorSelect?.value || '';
+  const initialSpentHours = spentHoursInput?.value || '';
+  const initialEstimateHours = estimateHoursInput?.value || '';
   const initialExecutorComment = (executorCommentInput?.value || '').trim();
 
   const syncTaskSaveVisibility = () => {
     if (!saveBtn || !statusSelect) return;
     const statusChanged = statusSelect.value !== initialStatus;
+    const acceptorChanged = acceptorSelect
+      ? String(acceptorSelect.value || '') !== String(initialAcceptor)
+      : false;
+    const spentChanged = spentHoursInput
+      ? String(spentHoursInput.value || '') !== String(initialSpentHours)
+      : false;
+    const estimateChanged = estimateHoursInput
+      ? String(estimateHoursInput.value || '') !== String(initialEstimateHours)
+      : false;
     const commentChanged = executorCommentInput
       ? executorCommentInput.value.trim() !== initialExecutorComment
       : false;
-    saveBtn.classList.toggle('hidden', !(statusChanged || commentChanged));
+    saveBtn.classList.toggle('hidden', !(statusChanged || commentChanged || spentChanged || estimateChanged || acceptorChanged));
   };
 
   statusSelect?.addEventListener('change', syncTaskSaveVisibility);
+  acceptorSelect?.addEventListener('change', syncTaskSaveVisibility);
+  spentHoursInput?.addEventListener('input', syncTaskSaveVisibility);
+  estimateHoursInput?.addEventListener('input', syncTaskSaveVisibility);
   executorCommentInput?.addEventListener('input', syncTaskSaveVisibility);
   syncTaskSaveVisibility();
 
   div.querySelector('[data-save]')?.addEventListener('click', async () => {
     const status = statusSelect?.value;
-    const payload = { status };
+    const payload = {};
+    if (statusSelect && status !== initialStatus) payload.status = status;
     if (executorCommentInput) {
-      payload.executor_comment = executorCommentInput.value.trim();
-      if (status === 'pending_review' && !payload.executor_comment) {
+      const nextComment = executorCommentInput.value.trim();
+      if (nextComment !== initialExecutorComment) payload.executor_comment = nextComment;
+      if ((payload.status || status) === 'pending_review' && !(payload.executor_comment ?? nextComment)) {
         toast('Добавьте комментарий о выполненной работе перед отправкой на проверку', true);
         return;
       }
     }
+    if (acceptorSelect && String(acceptorSelect.value || '') !== String(initialAcceptor)) {
+      payload.acceptor_user_id = Number(acceptorSelect.value || 0) || null;
+    }
+    if (spentHoursInput && String(spentHoursInput.value || '') !== String(initialSpentHours)) {
+      payload.spent_hours = Number(spentHoursInput.value || 0);
+    }
+    if (estimateHoursInput && String(estimateHoursInput.value || '') !== String(initialEstimateHours)) {
+      payload.estimate_hours = Number(estimateHoursInput.value || 0);
+    }
+    if (!Object.keys(payload).length) {
+      toast('Нет изменений для сохранения');
+      return;
+    }
     await api(`/api/tasks/${t.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+    await loadTasks();
+    await loadStats();
+  });
+  div.querySelector('[data-send-overdue]')?.addEventListener('click', async () => {
+    const typed = prompt('Комментарий для проверки (что выполнено):', (executorCommentInput?.value || '').trim());
+    if (!typed || !typed.trim()) {
+      toast('Нужен комментарий для отправки на проверку', true);
+      return;
+    }
+    await api(`/api/tasks/${t.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'pending_review', executor_comment: typed.trim() }),
+    });
     await loadTasks();
     await loadStats();
   });
@@ -1278,9 +1599,18 @@ async function loadTasks() {
   applyTaskAssigneeOptionLabels();
   updateTaskAssigneeLoadHint();
   renderTaskWorkloadPanel();
+  if (state.user?.role === 'admin') {
+    await loadTaskTemplates();
+  } else if (E.taskTemplatesWrap) {
+    E.taskTemplatesWrap.classList.add('hidden');
+  }
   const params = new URLSearchParams();
   if (state.taskFilterUser) params.set('assigned_to', state.taskFilterUser);
-  if (state.taskFilterStatus) params.set('status', state.taskFilterStatus);
+  if (state.taskFilterDepartment) params.set('department', state.taskFilterDepartment);
+  const effectiveAcceptorFilter = state.taskFilterMyReview ? String(state.user?.id || '') : (state.taskFilterAcceptor || '');
+  if (effectiveAcceptorFilter) params.set('acceptor_id', effectiveAcceptorFilter);
+  const effectiveStatus = state.taskFilterMyReview ? 'pending_review' : state.taskFilterStatus;
+  if (effectiveStatus) params.set('status', effectiveStatus);
   if (state.taskFilterPriority) params.set('priority', state.taskFilterPriority);
   const data = await api(`/api/tasks${params.toString() ? `?${params.toString()}` : ''}`);
   state.taskHistoryCache = {};
@@ -1300,6 +1630,11 @@ async function loadTasks() {
     E.taskArchivedToggle.classList.toggle('hidden', state.user.role !== 'admin');
     E.taskArchivedToggle.textContent = state.showArchivedTasks ? 'Скрыть архив' : 'Показать архив';
   }
+  if (E.taskFilterMyReview) {
+    E.taskFilterMyReview.textContent = state.taskFilterMyReview
+      ? 'Показать все задачи'
+      : 'Только на моей проверке';
+  }
   await refreshNavBadges();
 }
 
@@ -1307,20 +1642,31 @@ function taskRequestNode(r) {
   const div = document.createElement('div');
   div.className = 'task';
   const dueText = r.due_date ? formatDateTime(r.due_date) : 'не указан';
+  const estimateText = Number(r.estimate_hours || 0);
   const decisionBlock = r.decision_comment
-    ? `<div><small>Комментарий решения: ${esc(r.decision_comment)}</small></div>`
+    ? `<small class="meta-inline"><span><strong>Комментарий решения:</strong> ${esc(r.decision_comment)}</span></small>`
     : '';
   const reviewerLine = r.decider_name
-    ? `<div><small>Решение принял: ${userLinkHtml(r.decided_by, r.decider_name, r.decider_username)} ${r.decided_at ? `(${formatDateTime(r.decided_at)})` : ''}</small></div>`
+    ? `<small class="meta-inline"><span><strong>Решение принял:</strong> ${userLinkHtml(r.decided_by, r.decider_name, r.decider_username)} ${r.decided_at ? `(${formatDateTime(r.decided_at)})` : ''}</span></small>`
     : '';
-  const controls = r.can_review
+  const reviewControls = r.can_review
     ? '<button data-approve>Подтвердить</button><button data-reject class="ghost">Отклонить</button>'
     : '';
+  const ownerControls = r.can_edit
+    ? '<button data-edit class="ghost">Редактировать</button><button data-cancel class="ghost">Отменить запрос</button>'
+    : '';
+  const controls = `${reviewControls}${ownerControls}`;
   div.innerHTML = `
     <strong>${esc(r.title)}</strong>
     <div>${esc(r.description)}</div>
-    <small>Инициатор: ${userLinkHtml(r.requester_id, r.requester_name, r.requester_username)} | Исполнитель: ${userLinkHtml(r.target_user_id, r.target_name, r.target_username)}</small>
-    <div><small>Приоритет: ${priorityLabel(r.priority)} | Статус: ${taskRequestStatusLabel(r.status)} | Дедлайн: ${esc(dueText)}</small></div>
+    <small class="meta-inline">
+      <span><strong>Инициатор:</strong> ${userLinkHtml(r.requester_id, r.requester_name, r.requester_username)}</span>
+      <span><strong>Исполнитель:</strong> ${userLinkHtml(r.target_user_id, r.target_name, r.target_username)}</span>
+      <span><strong>Приоритет:</strong> ${priorityLabel(r.priority)}</span>
+      <span><strong>План:</strong> ${estimateText}ч</span>
+      <span><strong>Статус:</strong> ${taskRequestStatusLabel(r.status)}</span>
+      <span><strong>Дедлайн:</strong> ${esc(dueText)}</span>
+    </small>
     ${reviewerLine}
     ${decisionBlock}
     <div class="row">${controls}</div>
@@ -1347,12 +1693,46 @@ function taskRequestNode(r) {
     await loadTaskRequests();
     await loadStats();
   });
+  div.querySelector('[data-edit]')?.addEventListener('click', async () => {
+    const title = prompt('Название задачи', r.title || '');
+    if (title === null) return;
+    const description = prompt('Описание задачи', r.description || '');
+    if (description === null) return;
+    const estimateRaw = prompt('Плановые часы (0-500)', String(Number(r.estimate_hours || 0)));
+    if (estimateRaw === null) return;
+    const estimate = Number(String(estimateRaw).replace(',', '.'));
+    if (!Number.isFinite(estimate) || estimate < 0 || estimate > 500) {
+      toast('Укажите корректные плановые часы (0-500)', true);
+      return;
+    }
+    const dueRaw = prompt('Срок (YYYY-MM-DDTHH:mm) или пусто', r.due_date ? toDatetimeLocalValue(r.due_date) : '');
+    if (dueRaw === null) return;
+    await api(`/api/task-requests/${r.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: title.trim(),
+        description: description.trim(),
+        estimate_hours: estimate,
+        due_date: dueRaw.trim() ? new Date(dueRaw.trim()).toISOString() : '',
+      }),
+    });
+    toast('Запрос обновлен');
+    await loadTaskRequests();
+  });
+  div.querySelector('[data-cancel]')?.addEventListener('click', async () => {
+    if (!confirm('Отменить этот запрос?')) return;
+    await api(`/api/task-requests/${r.id}`, { method: 'DELETE' });
+    toast('Запрос отменен');
+    await loadTaskRequests();
+    await loadStats();
+  });
   return div;
 }
 
 async function loadTaskRequests() {
   E.taskRequestList.innerHTML = '';
   E.taskRequestFilterStatus.value = state.taskRequestFilterStatus || '';
+  if (E.taskRequestSearch) E.taskRequestSearch.value = state.taskRequestSearch || '';
 
   if (state.user.role === 'admin') {
     E.taskRequestForm.classList.add('hidden');
@@ -1380,6 +1760,7 @@ async function loadTaskRequests() {
         E.taskRequestTarget.appendChild(option);
         E.taskRequestTargetLoad.textContent = '';
       }
+      filterSelectOptionsByText(E.taskRequestTarget, E.taskRequestTargetSearch?.value || '');
       updateTaskRequestTargetLoadHint();
     }
   }
@@ -1387,7 +1768,18 @@ async function loadTaskRequests() {
   const params = new URLSearchParams();
   if (state.taskRequestFilterStatus) params.set('status', state.taskRequestFilterStatus);
   const data = await api(`/api/task-requests${params.toString() ? `?${params.toString()}` : ''}`);
-  const items = data.items || [];
+  let items = data.items || [];
+  const q = (state.taskRequestSearch || '').trim().toLowerCase();
+  if (q) {
+    items = items.filter((r) => [
+      r.title,
+      r.description,
+      r.requester_name,
+      r.requester_username,
+      r.target_name,
+      r.target_username,
+    ].join(' ').toLowerCase().includes(q));
+  }
   if (!items.length) {
     const empty = document.createElement('div');
     empty.className = 'hint';
@@ -1402,16 +1794,21 @@ async function loadTaskRequests() {
 async function loadDocs() {
   const data = await api('/api/documents');
   E.docsSearch.value = state.docsSearch;
+  if (E.docsTypeFilter) E.docsTypeFilter.value = state.docsTypeFilter || 'all';
   const q = state.docsSearch.trim().toLowerCase();
-  const items = q
-    ? (data.items || []).filter((d) => [
+  const typeFilter = state.docsTypeFilter || 'all';
+  const items = (data.items || []).filter((d) => {
+    if (typeFilter === 'file' && d.storage_type !== 'file') return false;
+    if (typeFilter === 'link' && d.storage_type !== 'link') return false;
+    if (!q) return true;
+    return [
       d.title,
       d.description,
       d.url,
       d.author_name,
       d.file_name,
-    ].join(' ').toLowerCase().includes(q))
-    : (data.items || []);
+    ].join(' ').toLowerCase().includes(q);
+  });
   E.docList.innerHTML = '';
   if (!items.length) {
     const empty = document.createElement('div');
@@ -1452,10 +1849,10 @@ function userNode(u) {
   div.className = 'user';
   div.innerHTML = `
     <strong>${userLinkHtml(u.id, u.full_name, u.username)}</strong>
-    <div>${roleLabel(u.role || 'employee')}</div>
+    <div>${userRoleDisplay(u)}</div>
     <small>Подразделение: ${u.org_unit_id ? orgUnitLinkHtml(u.org_unit_id, u.org_unit_name || 'Подразделение') : 'не указано'}</small>
     <small>Кадровая: принят ${hireDateValue || 'не указано'}</small>
-    <small>Роль: ${roleLabel(u.role)} | Статус: ${u.is_active ? 'активен' : 'заблокирован'}</small>
+    <small>Роль: ${userRoleDisplay(u)} | Статус: ${u.is_active ? 'активен' : 'заблокирован'}</small>
     <small>Обязательная смена пароля: ${u.force_password_change ? 'включена' : 'выключена'}</small>
     <div class="row">
       <input data-hire-date type="date" min="1950-01-01" max="2099-12-31" value="${esc(hireDateValue)}" />
@@ -1469,7 +1866,7 @@ function userNode(u) {
       <button data-save class="ghost hidden">Сохранить</button>
     </div>
     <div class="row">
-      <button data-active class="ghost">${u.is_active ? 'Выкл' : 'Вкл'}</button>
+      <button data-active class="ghost">${u.is_active ? 'Заблокировать' : 'Разблокировать'}</button>
       <button data-pass class="ghost">Сброс пароля</button>
       <button data-force-pass class="ghost">${u.force_password_change ? 'Отменить принудительную смену' : 'Принудительная смена пароля'}</button>
     </div>
@@ -1574,6 +1971,28 @@ async function loadUsers() {
     if (String(state.taskFilterUser) === String(u.id)) opt.selected = true;
     E.taskFilterUser.appendChild(opt);
   });
+  if (E.taskFilterDepartment) {
+    const deps = Array.from(new Set(state.users.filter((u) => u.is_active).map((u) => String(u.department || '').trim()).filter(Boolean)))
+      .sort((a, b) => a.localeCompare(b, 'ru'));
+    E.taskFilterDepartment.innerHTML = '<option value="">Все отделы</option>';
+    deps.forEach((dep) => {
+      const opt = document.createElement('option');
+      opt.value = dep;
+      opt.textContent = dep;
+      if (String(state.taskFilterDepartment) === dep) opt.selected = true;
+      E.taskFilterDepartment.appendChild(opt);
+    });
+  }
+  if (E.taskFilterAcceptor) {
+    E.taskFilterAcceptor.innerHTML = '<option value="">Все проверяющие</option>';
+    state.users.filter((u) => u.is_active).forEach((u) => {
+      const opt = document.createElement('option');
+      opt.value = u.id;
+      opt.textContent = `${u.full_name} (@${u.username})`;
+      if (String(state.taskFilterAcceptor) === String(u.id)) opt.selected = true;
+      E.taskFilterAcceptor.appendChild(opt);
+    });
+  }
 
   E.taskAssignee.innerHTML = '';
   state.users.filter((u) => u.is_active).forEach((u) => {
@@ -1583,6 +2002,28 @@ async function loadUsers() {
     opt.textContent = `${u.full_name} (@${u.username}) — ${workloadText(wl)}`;
     E.taskAssignee.appendChild(opt);
   });
+  filterSelectOptionsByText(E.taskAssignee, E.taskAssigneeSearch?.value || '');
+  if (E.taskAcceptor) {
+    E.taskAcceptor.innerHTML = '<option value="">Проверяющий: постановщик задачи</option>';
+    state.users.filter((u) => u.is_active).forEach((u) => {
+      const opt = document.createElement('option');
+      opt.value = u.id;
+      opt.textContent = `${u.full_name} (@${u.username})`;
+      E.taskAcceptor.appendChild(opt);
+    });
+    filterSelectOptionsByText(E.taskAcceptor, E.taskAcceptorSearch?.value || '');
+  }
+  if (E.taskTemplateAssignee) {
+    E.taskTemplateAssignee.innerHTML = '';
+    state.users.filter((u) => u.is_active).forEach((u) => {
+      const opt = document.createElement('option');
+      opt.value = u.id;
+      const wl = state.taskWorkloadByUser[String(u.id)] || {};
+      opt.textContent = `${u.full_name} (@${u.username}) — ${workloadText(wl)}`;
+      E.taskTemplateAssignee.appendChild(opt);
+    });
+    filterSelectOptionsByText(E.taskTemplateAssignee, E.taskTemplateAssigneeSearch?.value || '');
+  }
   updateTaskAssigneeLoadHint();
 }
 
@@ -1606,8 +2047,22 @@ function auditCategoryMatch(action, filter) {
 
 function renderAuditList() {
   const filter = E.auditFilter?.value || 'all';
+  if (E.auditSearch) E.auditSearch.value = state.auditSearch || '';
+  const q = (state.auditSearch || '').trim().toLowerCase();
   E.auditList.innerHTML = '';
-  const visible = state.auditItems.filter((r) => auditCategoryMatch(String(r.action || ''), filter));
+  const visible = state.auditItems.filter((r) => {
+    if (!auditCategoryMatch(String(r.action || ''), filter)) return false;
+    if (!q) return true;
+    const haystack = [
+      r.full_name || '',
+      r.username || '',
+      r.action || '',
+      r.ip_address || '',
+      r.details || '',
+      r.created_at || '',
+    ].join(' ').toLowerCase();
+    return haystack.includes(q);
+  });
   if (!visible.length) {
     const empty = document.createElement('div');
     empty.className = 'hint';
@@ -1878,6 +2333,7 @@ async function populateSecurityAttemptsUsers() {
 async function loadSecurity() {
   const isAdmin = state.user.role === 'admin';
   E.securityAdminBlock?.classList.toggle('hidden', !isAdmin);
+  let singleSessionMode = true;
 
   if (isAdmin) {
     const settingsData = await api('/api/security/settings');
@@ -1893,8 +2349,10 @@ async function loadSecurity() {
     E.secRequireUpper.checked = s.password_require_upper === '1';
     if (E.secForcePassAll) E.secForcePassAll.checked = false;
     E.secRequireDigit.checked = s.password_require_digit === '1';
-    E.secSingleSession.checked = s.single_session_per_user === '1';
+    E.secSingleSession.checked = false;
+    E.secSingleSession.disabled = true;
     E.secMonitorEnforce.checked = s.monitor_enforce_mode === '1';
+    singleSessionMode = false;
     state.securityInitial = getSecurityFormValues();
     syncSecuritySaveVisibility();
     await populateSecurityAttemptsUsers();
@@ -1921,20 +2379,28 @@ async function loadSecurity() {
     const div = document.createElement('div');
     div.className = 'task';
     const uaShort = it.user_agent ? `${String(it.user_agent).slice(0, 96)}${String(it.user_agent).length > 96 ? '...' : ''}` : 'не указан';
+    const canRevoke = !singleSessionMode || !it.is_current || sessions.items.length > 1;
     div.innerHTML = `
       <strong>${userLinkHtml(it.user_id, it.full_name || it.username, it.username || '')}${it.is_current ? ' (текущая)' : ''}</strong>
       <div><small>Создана: ${formatDateTime(it.created_at)} | Истекает: ${formatDateTime(it.expires_at)}</small></div>
       <div><small>IP: ${esc(it.ip_address || '-')} | Device: ${esc(it.device_id || '-')}</small></div>
       <div><small>UA: ${esc(uaShort)}</small></div>
-      <button class="ghost" data-revoke>Завершить сессию</button>
+      ${canRevoke ? '<button class="ghost" data-revoke>Завершить сессию</button>' : '<small>Политика одной сессии: дополнительных сессий нет.</small>'}
     `;
     bindProfileLinks(div);
-    div.querySelector('[data-revoke]').onclick = async () => {
+    div.querySelector('[data-revoke]')?.addEventListener('click', async () => {
       await api(`/api/security/sessions/${it.session_id}`, { method: 'DELETE' });
       await loadSecurity();
-    };
+    });
     E.securitySessionsList.appendChild(div);
   });
+
+  if (singleSessionMode) {
+    const note = document.createElement('div');
+    note.className = 'hint';
+    note.textContent = 'Включена политика одной активной сессии: блок используется для контроля устройства входа и принудительного выхода.';
+    E.securitySessionsList.prepend(note);
+  }
 }
 
 async function loadSecurityMonitorTab() {
@@ -2036,7 +2502,7 @@ async function loadSecurityAuditTab() {
 
 function friendUserLine(u) {
   const orgLine = u.org_unit_id ? `<small>Подразделение: ${orgUnitLinkHtml(u.org_unit_id, u.org_unit_name || 'Подразделение')}</small>` : '';
-  return `<strong>${userLinkHtml(u.id, u.full_name, u.username)}</strong><div>${roleLabel(u.role || 'employee')}${u.department ? ` • ${esc(departmentLabel(u.department))}` : ''}</div>${orgLine}`;
+  return `<strong>${userLinkHtml(u.id, u.full_name, u.username)}</strong><div>${userRoleDisplay(u)}${u.department ? ` • ${esc(departmentLabel(u.department))}` : ''}</div>${orgLine}`;
 }
 
 function friendMatchesQuery(userObj, queryLower) {
@@ -2233,6 +2699,15 @@ async function refreshNavBadges() {
   }
 }
 
+function applyBadgeSnapshot(snapshot) {
+  if (!snapshot || !state.user) return;
+  state.badges.tasks = Number(snapshot.tasks || 0);
+  state.badges.friends = Number(snapshot.friends || 0);
+  state.badges['task-requests'] = Number(snapshot.task_requests || 0);
+  state.badges.notifications = Number(snapshot.notifications || 0);
+  renderNav();
+}
+
 async function runLiveUpdatesTick() {
   if (!state.user || state.liveUpdatesBusy) return;
   state.liveUpdatesBusy = true;
@@ -2255,18 +2730,55 @@ async function runLiveUpdatesTick() {
 }
 
 function stopLiveUpdates() {
-  if (state.liveUpdatesTimer) {
-    clearInterval(state.liveUpdatesTimer);
-    state.liveUpdatesTimer = null;
+  if (state.notificationStreamReconnectTimer) {
+    clearTimeout(state.notificationStreamReconnectTimer);
+    state.notificationStreamReconnectTimer = null;
+  }
+  if (state.notificationStream) {
+    state.notificationStream.close();
+    state.notificationStream = null;
   }
   state.liveUpdatesBusy = false;
 }
 
+function scheduleNotificationsReconnect() {
+  if (state.notificationStreamReconnectTimer || !state.user || state.reauthRequired || state.user.force_password_change) return;
+  state.notificationStreamReconnectTimer = setTimeout(() => {
+    state.notificationStreamReconnectTimer = null;
+    startLiveUpdates();
+  }, 3000);
+}
+
 function startLiveUpdates() {
   stopLiveUpdates();
-  state.liveUpdatesTimer = setInterval(() => {
-    runLiveUpdatesTick();
-  }, 60000);
+  runLiveUpdatesTick();
+  if (typeof EventSource === 'undefined') return;
+  const stream = new EventSource('/api/notifications/stream');
+  state.notificationStream = stream;
+  stream.addEventListener('badges', async (event) => {
+    try {
+      const payload = JSON.parse(event.data || '{}');
+      applyBadgeSnapshot(payload.snapshot || {});
+      await loadNotifications();
+      if (state.view === 'notifications') await loadNotificationsPage();
+      if (state.view === 'friends') await loadFriends();
+      if (state.view === 'tasks') {
+        await loadTasks();
+        await loadStats();
+      }
+      if (state.view === 'task-requests') await loadTaskRequests();
+      if (state.view === 'reports') await loadReports();
+    } catch {
+      // Ignore malformed stream messages.
+    }
+  });
+  stream.onerror = () => {
+    if (state.notificationStream === stream) {
+      stream.close();
+      state.notificationStream = null;
+    }
+    scheduleNotificationsReconnect();
+  };
 }
 
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
@@ -2339,16 +2851,31 @@ function initAuthView() {
   state.user.is_org_head = Boolean(state.user.is_org_head);
   E.miniName.innerHTML = userLinkHtml(state.user.id, state.user.full_name, state.user.username);
   bindProfileLinks(E.miniName);
+  if (E.miniAvatar) E.miniAvatar.textContent = userInitials(state.user.full_name);
   E.miniRole.textContent = `${roleLabel(state.user.role)} • ${departmentLabel(state.user.department || state.user.org_unit_name || 'Без подразделения')}`;
   E.postForm.classList.toggle('hidden', state.user.role !== 'admin');
   E.publishWrap.classList.toggle('hidden', state.user.role !== 'admin');
   E.publishHint.classList.toggle('hidden', state.user.role !== 'admin');
   E.taskForm.classList.toggle('hidden', state.user.role !== 'admin');
+  E.taskTemplatesWrap?.classList.toggle('hidden', state.user.role !== 'admin');
+  E.taskOpenCreate?.classList.toggle('hidden', state.user.role !== 'admin');
+  E.taskOpenTemplates?.classList.toggle('hidden', state.user.role !== 'admin');
   E.taskFilterUserWrap?.classList.toggle('hidden', state.user.role !== 'admin');
+  E.taskFilterDepartmentWrap?.classList.toggle('hidden', state.user.role !== 'admin');
+  E.taskFilterAcceptorWrap?.classList.toggle('hidden', state.user.role !== 'admin');
   E.taskFilterUser.disabled = state.user.role !== 'admin';
+  if (E.taskFilterDepartment) E.taskFilterDepartment.disabled = state.user.role !== 'admin';
+  if (E.taskFilterAcceptor) E.taskFilterAcceptor.disabled = state.user.role !== 'admin';
   if (state.user.role !== 'admin') {
     state.taskFilterUser = '';
+    state.taskFilterDepartment = '';
+    state.taskFilterAcceptor = '';
     E.taskFilterUser.value = '';
+    if (E.taskFilterDepartment) E.taskFilterDepartment.value = '';
+    if (E.taskFilterAcceptor) E.taskFilterAcceptor.value = '';
+  }
+  if (E.taskFilterMyReview) {
+    E.taskFilterMyReview.classList.toggle('hidden', !state.user);
   }
   E.docForm.classList.toggle('hidden', state.user.role !== 'admin');
   E.profilePostsBlock.classList.toggle('hidden', state.user.role === 'admin');
@@ -2392,6 +2919,7 @@ async function bootstrap() {
       return;
     }
     showAppScreen();
+    initMenuState();
     initAuthView();
     await loadMetaOptions();
     await loadStats();
