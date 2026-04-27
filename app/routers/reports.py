@@ -317,6 +317,235 @@ def _risk_is_visible(user_role: str, scope_user_ids: list[int], risk_row) -> boo
     return owner_id in scope or assigned_to in scope
 
 
+def _parse_iso_or_none(value: str | None) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _build_execution_control(conn, scope_user_ids: list[int], now_dt: datetime) -> dict:
+    if not scope_user_ids:
+        return {"summary": {"employees": 0, "flagged": 0, "high_risk": 0}, "items": []}
+
+    user_placeholders = ",".join("?" for _ in scope_user_ids)
+    users_rows = conn.execute(
+        f"""
+        SELECT id, full_name, username, COALESCE(department, 'Без отдела') AS department
+        FROM users
+        WHERE id IN ({user_placeholders})
+          AND is_active = 1
+        ORDER BY full_name COLLATE NOCASE
+        """,
+        tuple(scope_user_ids),
+    ).fetchall()
+    since_24h = now_dt - timedelta(hours=24)
+    since_30d_iso = (now_dt - timedelta(days=30)).isoformat()
+    since_7d_iso = (now_dt - timedelta(days=7)).isoformat()
+
+    items: list[dict] = []
+    flagged = 0
+    high_risk = 0
+
+    for user_row in users_rows:
+        uid = int(user_row["id"])
+        open_tasks = conn.execute(
+            """
+            SELECT id, status, created_at, updated_at, estimate_hours, spent_hours, executor_artifact_url
+            FROM tasks
+            WHERE assigned_to = ?
+              AND status IN ('new','in_progress','pending_review','rework','overdue')
+            """,
+            (uid,),
+        ).fetchall()
+        open_total = len(open_tasks)
+        overdue_open = sum(1 for t in open_tasks if str(t["status"] or "") == "overdue")
+        no_progress_24h = 0
+        in_progress_without_worklog = 0
+        overspend_without_artifact = 0
+
+        for task in open_tasks:
+            updated_dt = _parse_iso_or_none(task["updated_at"])
+            if updated_dt and updated_dt < since_24h:
+                no_progress_24h += 1
+            task_id = int(task["id"])
+            has_worklog = bool(
+                conn.execute(
+                    "SELECT 1 FROM task_worklogs WHERE task_id = ? LIMIT 1",
+                    (task_id,),
+                ).fetchone()
+            )
+            has_artifact = bool(str(task["executor_artifact_url"] or "").strip()) or bool(
+                conn.execute(
+                    """
+                    SELECT 1
+                    FROM task_worklogs
+                    WHERE task_id = ?
+                      AND COALESCE(TRIM(artifact_url), '') <> ''
+                    LIMIT 1
+                    """,
+                    (task_id,),
+                ).fetchone()
+            )
+            if str(task["status"] or "") == "in_progress" and float(task["spent_hours"] or 0) <= 0 and not has_worklog:
+                in_progress_without_worklog += 1
+            estimate = float(task["estimate_hours"] or 0)
+            spent = float(task["spent_hours"] or 0)
+            if estimate > 0 and spent > estimate * 1.5 and not has_artifact:
+                overspend_without_artifact += 1
+
+        productivity_row = conn.execute(
+            """
+            WITH first_start AS (
+                SELECT task_id, MIN(created_at) AS started_at
+                FROM task_history
+                WHERE event_type = 'work_started'
+                GROUP BY task_id
+            ),
+            submitted AS (
+                SELECT th.task_id, MAX(th.created_at) AS submitted_at
+                FROM task_history th
+                JOIN tasks t ON t.id = th.task_id
+                WHERE th.event_type = 'submitted_for_review'
+                  AND t.assigned_to = ?
+                  AND th.created_at >= ?
+                GROUP BY th.task_id
+            ),
+            reworks AS (
+                SELECT th.task_id, COUNT(*) AS rework_cnt
+                FROM task_history th
+                JOIN tasks t ON t.id = th.task_id
+                WHERE th.event_type = 'returned_for_rework'
+                  AND t.assigned_to = ?
+                  AND th.created_at >= ?
+                GROUP BY th.task_id
+            )
+            SELECT
+                AVG(
+                    CASE
+                        WHEN fs.started_at IS NULL THEN NULL
+                        ELSE (julianday(fs.started_at) - julianday(t.created_at)) * 24.0
+                    END
+                ) AS start_lag_h,
+                AVG(
+                    CASE
+                        WHEN fs.started_at IS NULL THEN NULL
+                        ELSE (julianday(COALESCE(t.reviewed_at, t.updated_at)) - julianday(fs.started_at)) * 24.0
+                    END
+                ) AS cycle_h,
+                AVG(
+                    CASE
+                        WHEN COALESCE(t.estimate_hours, 0) > 0
+                        THEN (ABS(COALESCE(t.spent_hours, 0) - t.estimate_hours) / t.estimate_hours) * 100.0
+                        ELSE NULL
+                    END
+                ) AS plan_fact_deviation_pct,
+                COALESCE((SELECT SUM(rework_cnt) FROM reworks), 0) AS rework_events_30d,
+                COALESCE((SELECT COUNT(*) FROM submitted), 0) AS submitted_30d
+            FROM tasks t
+            LEFT JOIN first_start fs ON fs.task_id = t.id
+            WHERE t.assigned_to = ?
+              AND t.created_at >= ?
+              AND t.status = 'archived'
+              AND COALESCE(t.reviewed_at, t.updated_at) >= ?
+            """,
+            (uid, since_30d_iso, uid, since_30d_iso, uid, since_30d_iso, since_30d_iso),
+        ).fetchone()
+
+        start_lag_h = round(float(productivity_row["start_lag_h"] or 0), 2)
+        cycle_h = round(float(productivity_row["cycle_h"] or 0), 2)
+        deviation = round(float(productivity_row["plan_fact_deviation_pct"] or 0), 1)
+        rework_events_30d = int(productivity_row["rework_events_30d"] or 0)
+        submitted_30d = int(productivity_row["submitted_30d"] or 0)
+        rework_rate_pct = round((rework_events_30d / submitted_30d) * 100, 1) if submitted_30d > 0 else 0.0
+        overdue_rate_pct = round((overdue_open / open_total) * 100, 1) if open_total > 0 else 0.0
+
+        worklog_7d = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS cnt,
+                COALESCE(SUM(hours_delta), 0) AS hours
+            FROM task_worklogs
+            WHERE user_id = ?
+              AND created_at >= ?
+            """,
+            (uid, since_7d_iso),
+        ).fetchone()
+        worklog_entries_7d = int(worklog_7d["cnt"] or 0)
+        worklog_hours_7d = round(float(worklog_7d["hours"] or 0), 1)
+
+        risk_level = "low"
+        risk_score = 0
+        flags: list[str] = []
+        if no_progress_24h > 0:
+            flags.append(f"Нет прогресса >24ч: {no_progress_24h}")
+            risk_score += 2
+        if in_progress_without_worklog >= 2:
+            flags.append(f"В работе без записей: {in_progress_without_worklog}")
+            risk_score += 2
+        if rework_rate_pct >= 35 and rework_events_30d >= 2:
+            flags.append(f"Высокий процент доработок: {rework_rate_pct}%")
+            risk_score += 2
+        if overspend_without_artifact > 0:
+            flags.append(f"Перерасход без артефактов: {overspend_without_artifact}")
+            risk_score += 3
+        if start_lag_h > 24:
+            flags.append(f"Медленное начало работы: {start_lag_h}ч")
+            risk_score += 1
+        if risk_score >= 4:
+            risk_level = "high"
+            high_risk += 1
+        elif risk_score >= 2:
+            risk_level = "medium"
+
+        if flags:
+            flagged += 1
+
+        items.append(
+            {
+                "user_id": uid,
+                "full_name": user_row["full_name"],
+                "username": user_row["username"],
+                "department": user_row["department"],
+                "open_tasks": open_total,
+                "overdue_open": overdue_open,
+                "overdue_rate_pct": overdue_rate_pct,
+                "start_lag_h": start_lag_h,
+                "cycle_h": cycle_h,
+                "rework_rate_pct": rework_rate_pct,
+                "plan_fact_deviation_pct": deviation,
+                "worklog_entries_7d": worklog_entries_7d,
+                "worklog_hours_7d": worklog_hours_7d,
+                "no_progress_24h": no_progress_24h,
+                "in_progress_without_worklog": in_progress_without_worklog,
+                "overspend_without_artifact": overspend_without_artifact,
+                "risk": risk_level,
+                "flags": flags,
+            }
+        )
+
+    items.sort(
+        key=lambda x: (
+            0 if x["risk"] == "high" else 1 if x["risk"] == "medium" else 2,
+            -len(x["flags"]),
+            -x["open_tasks"],
+            x["full_name"].lower(),
+        )
+    )
+
+    return {
+        "summary": {
+            "employees": len(items),
+            "flagged": flagged,
+            "high_risk": high_risk,
+        },
+        "items": items,
+    }
+
+
 def _build_management_snapshot(user: dict, scope_user_ids: list[int], period: str = "week") -> dict:
     now_dt = now_utc()
     if not scope_user_ids:
@@ -329,6 +558,7 @@ def _build_management_snapshot(user: dict, scope_user_ids: list[int], period: st
             "capacity": {"items": [], "summary": {}},
             "goals": {"items": [], "summary": {}},
             "risks": {"items": [], "summary": {}},
+            "execution_control": {"summary": {"employees": 0, "flagged": 0, "high_risk": 0}, "items": []},
             "options": {"users": [], "tasks": []},
         }
 
@@ -735,6 +965,7 @@ def _build_management_snapshot(user: dict, scope_user_ids: list[int], period: st
             """,
             (since_30d, since_30d, *scope_user_ids),
         ).fetchone()
+        execution_control = _build_execution_control(conn, scope_user_ids, now_dt)
 
     limit_user = 8
     limit_department = 28
@@ -951,6 +1182,7 @@ def _build_management_snapshot(user: dict, scope_user_ids: list[int], period: st
             },
             "items": risk_items,
         },
+        "execution_control": execution_control,
         "options": {
             "users": [
                 {
@@ -985,6 +1217,7 @@ def _management_html_report(overview: dict, management: dict) -> str:
     cap = management.get("capacity", {})
     goals = management.get("goals", {})
     risks = management.get("risks", {})
+    execution_control = management.get("execution_control", {})
     kanban = management.get("kanban", {})
     summary = overview.get("summary", {})
 
@@ -999,6 +1232,10 @@ def _management_html_report(overview: dict, management: dict) -> str:
     risk_rows = "".join(
         f"<tr><td>{esc(it['title'])}</td><td>{esc(it['task_title'])}</td><td>{esc(it['risk_score'])}</td><td>{esc(it['status'])}</td><td>{esc(it['response_deadline'] or '-')}</td></tr>"
         for it in risks.get("items", [])[:60]
+    )
+    execution_rows = "".join(
+        f"<tr><td>{esc(it['full_name'])}</td><td>{esc(it['department'])}</td><td>{esc(it['open_tasks'])}</td><td>{esc(it['no_progress_24h'])}</td><td>{esc(it['rework_rate_pct'])}%</td><td>{esc(it['plan_fact_deviation_pct'])}%</td><td>{esc(it['risk'])}</td></tr>"
+        for it in execution_control.get("items", [])[:60]
     )
     kanban_rows = "".join(
         f"<li>{esc(col['status'])}: {esc(col['count'])}</li>"
@@ -1043,6 +1280,8 @@ def _management_html_report(overview: dict, management: dict) -> str:
   <table><thead><tr><th>Цель</th><th>Владелец</th><th>Статус</th><th>Прогресс</th><th>Выполнено задач</th></tr></thead><tbody>{goal_rows or "<tr><td colspan='5'>Нет данных</td></tr>"}</tbody></table>
   <h2>Реестр рисков</h2>
   <table><thead><tr><th>Риск</th><th>Задача</th><th>Score</th><th>Статус</th><th>Срок реакции</th></tr></thead><tbody>{risk_rows or "<tr><td colspan='5'>Нет данных</td></tr>"}</tbody></table>
+  <h2>Контроль исполнения</h2>
+  <table><thead><tr><th>Сотрудник</th><th>Отдел</th><th>Открытых</th><th>Без прогресса >24ч</th><th>Rework rate</th><th>Отклонение план/факт</th><th>Риск</th></tr></thead><tbody>{execution_rows or "<tr><td colspan='7'>Нет данных</td></tr>"}</tbody></table>
 </body>
 </html>"""
 

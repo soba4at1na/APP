@@ -10,6 +10,7 @@ from app.core.security_monitor import enforce_security_monitor
 from app.core.task_history import list_task_history, record_task_event
 from app.schemas import (
     TaskCreatePayload,
+    TaskWorklogCreatePayload,
     TaskRequestCreatePayload,
     TaskRequestDecisionPayload,
     TaskRequestUpdatePayload,
@@ -203,6 +204,80 @@ def _task_event_for_status_change(prev_status: str, next_status: str, actor_role
     return "status_changed"
 
 
+def _task_has_any_artifact(
+    conn,
+    *,
+    task_id: int,
+    task_row,
+    payload_artifact_url: str | None = None,
+) -> bool:
+    if str(payload_artifact_url or "").strip():
+        return True
+    if str(task_row["executor_artifact_url"] or "").strip():
+        return True
+    worklog_artifact = conn.execute(
+        """
+        SELECT 1
+        FROM task_worklogs
+        WHERE task_id = ?
+          AND COALESCE(TRIM(artifact_url), '') <> ''
+        LIMIT 1
+        """,
+        (int(task_id),),
+    ).fetchone()
+    return bool(worklog_artifact)
+
+
+def _append_worklog_entry(
+    conn,
+    *,
+    task_id: int,
+    user_id: int | None,
+    hours_delta: float,
+    comment: str,
+    artifact_url: str = "",
+    artifact_title: str = "",
+    source: str = "manual",
+    created_at: str | None = None,
+) -> int:
+    ts = created_at or now_utc().isoformat()
+    conn.execute(
+        """
+        INSERT INTO task_worklogs (
+            task_id, user_id, hours_delta, comment, artifact_url, artifact_title, source, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            int(task_id),
+            int(user_id) if user_id else None,
+            float(hours_delta),
+            comment.strip(),
+            artifact_url.strip(),
+            artifact_title.strip(),
+            source,
+            ts,
+        ),
+    )
+    worklog_id = int(conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+    record_task_event(
+        conn,
+        int(task_id),
+        event_type="worklog_added",
+        changed_by=int(user_id) if user_id else None,
+        comment=comment.strip(),
+        metadata={
+            "hours_delta": round(float(hours_delta), 2),
+            "artifact_url": artifact_url.strip(),
+            "artifact_title": artifact_title.strip(),
+            "source": source,
+            "worklog_id": int(worklog_id),
+        },
+        created_at=ts,
+    )
+    return int(worklog_id)
+
+
 def _validate_template_schedule(schedule_type: str, weekday: int | None, day_of_month: int | None) -> None:
     if schedule_type == "weekly":
         if weekday is None:
@@ -301,7 +376,11 @@ def list_tasks(
                     ua.full_name AS assigned_name,
                     uc.full_name AS creator_name,
                     ur.full_name AS reviewer_name,
-                    up.full_name AS acceptor_name
+                    up.full_name AS acceptor_name,
+                    COALESCE((SELECT SUM(w.hours_delta) FROM task_worklogs w WHERE w.task_id = tb.id), 0) AS worklog_hours,
+                    (SELECT COUNT(*) FROM task_worklogs w WHERE w.task_id = tb.id) AS worklog_entries,
+                    (SELECT COUNT(*) FROM task_worklogs w WHERE w.task_id = tb.id AND COALESCE(TRIM(w.artifact_url), '') <> '') AS worklog_artifacts_count,
+                    (SELECT MAX(w.created_at) FROM task_worklogs w WHERE w.task_id = tb.id) AS last_worklog_at
                 FROM task_base tb
                 JOIN users ua ON ua.id = tb.assigned_to
                 JOIN users uc ON uc.id = tb.created_by
@@ -356,7 +435,11 @@ def list_tasks(
                     ua.full_name AS assigned_name,
                     uc.full_name AS creator_name,
                     ur.full_name AS reviewer_name,
-                    up.full_name AS acceptor_name
+                    up.full_name AS acceptor_name,
+                    COALESCE((SELECT SUM(w.hours_delta) FROM task_worklogs w WHERE w.task_id = tb.id), 0) AS worklog_hours,
+                    (SELECT COUNT(*) FROM task_worklogs w WHERE w.task_id = tb.id) AS worklog_entries,
+                    (SELECT COUNT(*) FROM task_worklogs w WHERE w.task_id = tb.id AND COALESCE(TRIM(w.artifact_url), '') <> '') AS worklog_artifacts_count,
+                    (SELECT MAX(w.created_at) FROM task_worklogs w WHERE w.task_id = tb.id) AS last_worklog_at
                 FROM task_base tb
                 JOIN users ua ON ua.id = tb.assigned_to
                 JOIN users uc ON uc.id = tb.created_by
@@ -406,9 +489,15 @@ def list_tasks(
                 "spent_hours": float(r["spent_hours"] or 0),
                 "created_at": r["created_at"],
                 "executor_comment": r["executor_comment"] or "",
+                "executor_artifact_url": r["executor_artifact_url"] or "",
+                "executor_artifact_title": r["executor_artifact_title"] or "",
                 "review_comment": r["review_comment"] or "",
                 "reviewed_at": r["reviewed_at"],
                 "reviewer_name": r["reviewer_name"] or "",
+                "worklog_hours": round(float(r["worklog_hours"] or 0), 1),
+                "worklog_entries": int(r["worklog_entries"] or 0),
+                "worklog_artifacts_count": int(r["worklog_artifacts_count"] or 0),
+                "last_worklog_at": r["last_worklog_at"],
                 "can_edit": user["role"] == "admin" or r["assigned_to"] == user["id"],
                 "can_review": (
                     str(r["status"] or "") == "pending_review"
@@ -445,6 +534,146 @@ def get_task_history(task_id: int, user=Depends(current_user)) -> dict:
             raise HTTPException(status_code=403, detail="Нет прав на просмотр истории задачи")
         items = list_task_history(conn, int(task_id), limit=120)
     return {"items": items}
+
+
+@router.get("/api/tasks/{task_id}/worklogs")
+def get_task_worklogs(task_id: int, user=Depends(current_user)) -> dict:
+    with db_conn() as conn:
+        task = conn.execute(
+            "SELECT id, assigned_to, status, acceptor_user_id, created_by FROM tasks WHERE id = ?",
+            (int(task_id),),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="Задача не найдена")
+        reviewer_id = _effective_task_acceptor_id(
+            conn,
+            task_id=int(task["id"]),
+            created_by=task["created_by"],
+            acceptor_user_id=task["acceptor_user_id"],
+        )
+        can_review = str(task["status"] or "") == "pending_review" and (
+            reviewer_id == int(user["id"]) or str(user["role"]) == "admin"
+        )
+        if user["role"] != "admin" and int(task["assigned_to"]) != int(user["id"]) and not can_review:
+            raise HTTPException(status_code=403, detail="Нет прав на просмотр рабочих записей")
+
+        rows = conn.execute(
+            """
+            SELECT
+                w.id,
+                w.task_id,
+                w.user_id,
+                w.hours_delta,
+                w.comment,
+                w.artifact_url,
+                w.artifact_title,
+                w.source,
+                w.created_at,
+                u.full_name AS user_name,
+                u.username AS user_username
+            FROM task_worklogs w
+            LEFT JOIN users u ON u.id = w.user_id
+            WHERE w.task_id = ?
+            ORDER BY w.id DESC
+            LIMIT 200
+            """,
+            (int(task_id),),
+        ).fetchall()
+
+    return {
+        "items": [
+            {
+                "id": int(r["id"]),
+                "task_id": int(r["task_id"]),
+                "user_id": r["user_id"],
+                "user_name": r["user_name"] or "",
+                "user_username": r["user_username"] or "",
+                "hours_delta": round(float(r["hours_delta"] or 0), 2),
+                "comment": r["comment"] or "",
+                "artifact_url": r["artifact_url"] or "",
+                "artifact_title": r["artifact_title"] or "",
+                "source": r["source"] or "manual",
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/api/tasks/{task_id}/worklogs")
+def add_task_worklog(task_id: int, payload: TaskWorklogCreatePayload, request: Request, user=Depends(current_user)) -> dict:
+    monitor_result = enforce_security_monitor(
+        user=user,
+        action="task_worklog_add",
+        resource_type="task",
+        resource_id=str(task_id),
+        ip_address=request.client.host if request.client else None,
+        content_texts=[payload.comment.strip(), str(payload.artifact_url or "").strip(), str(payload.artifact_title or "").strip()],
+        metadata={"hours": float(payload.hours)},
+    )
+    with db_conn() as conn:
+        task = conn.execute(
+            """
+            SELECT id, title, status, assigned_to, created_by, acceptor_user_id, spent_hours
+            FROM tasks
+            WHERE id = ?
+            """,
+            (int(task_id),),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="Задача не найдена")
+        if user["role"] != "admin" and int(task["assigned_to"]) != int(user["id"]):
+            raise HTTPException(status_code=403, detail="Запись о выполнении может добавить только исполнитель или администратор")
+        if str(task["status"] or "") in {"archived", "done"}:
+            raise HTTPException(status_code=400, detail="Нельзя добавить рабочую запись к архивной задаче")
+
+        hours_delta = round(float(payload.hours), 2)
+        comment = payload.comment.strip()
+        artifact_url = str(payload.artifact_url or "").strip()
+        artifact_title = str(payload.artifact_title or "").strip()
+        worklog_id = _append_worklog_entry(
+            conn,
+            task_id=int(task_id),
+            user_id=int(user["id"]),
+            hours_delta=hours_delta,
+            comment=comment,
+            artifact_url=artifact_url,
+            artifact_title=artifact_title,
+            source="manual",
+        )
+        new_spent = round(float(task["spent_hours"] or 0) + hours_delta, 2)
+        conn.execute(
+            """
+            UPDATE tasks
+            SET
+                spent_hours = ?,
+                executor_comment = CASE WHEN ? <> '' THEN ? ELSE executor_comment END,
+                executor_artifact_url = CASE WHEN ? <> '' THEN ? ELSE executor_artifact_url END,
+                executor_artifact_title = CASE WHEN ? <> '' THEN ? ELSE executor_artifact_title END,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                new_spent,
+                comment,
+                comment,
+                artifact_url,
+                artifact_url,
+                artifact_title,
+                artifact_title,
+                now_utc().isoformat(),
+                int(task_id),
+            ),
+        )
+
+    audit_log(
+        int(user["id"]),
+        "TASK_WORKLOG_ADDED",
+        {"task_id": int(task_id), "worklog_id": int(worklog_id), "hours_delta": hours_delta},
+        request.client.host if request.client else None,
+    )
+    process_all_automations()
+    return {"message": "Рабочая запись добавлена", "worklog_id": int(worklog_id), "security_monitor": monitor_result}
 
 
 @router.get("/api/tasks/manageable-users")
@@ -694,7 +923,7 @@ def create_task(payload: TaskCreatePayload, request: Request, user=Depends(curre
 def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user=Depends(current_user)) -> dict:
     raw_payload = payload.model_dump()
     monitor_texts = []
-    for field_name in ("title", "description", "review_comment", "executor_comment"):
+    for field_name in ("title", "description", "review_comment", "executor_comment", "executor_artifact_url", "executor_artifact_title"):
         value = raw_payload.get(field_name)
         if isinstance(value, str) and value.strip():
             monitor_texts.append(value.strip())
@@ -713,7 +942,8 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             """
             SELECT
                 id, title, description, assigned_to, created_by, priority, status,
-                due_date, estimate_hours, spent_hours, executor_comment, review_comment, updated_at, acceptor_user_id
+                due_date, estimate_hours, spent_hours, executor_comment, executor_artifact_url, executor_artifact_title,
+                review_comment, updated_at, acceptor_user_id
             FROM tasks
             WHERE id = ?
             """,
@@ -728,7 +958,7 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
         updates: list[str] = []
         params: list[object] = []
 
-        allowed_for_employee = {"status", "executor_comment"}
+        allowed_for_employee = {"status", "executor_comment", "executor_artifact_url", "executor_artifact_title"}
         allowed_fields = {
             "title",
             "description",
@@ -741,6 +971,8 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             "spent_hours",
             "review_comment",
             "executor_comment",
+            "executor_artifact_url",
+            "executor_artifact_title",
         } if user["role"] == "admin" else {*(allowed_for_employee), "spent_hours"}
 
         target_status = raw_payload.get("status")
@@ -749,11 +981,19 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             candidate = (raw_comment if raw_comment is not None else task["executor_comment"] or "").strip()
             if not candidate:
                 raise HTTPException(status_code=400, detail="При отправке на проверку добавьте комментарий о выполнении")
+            raw_artifact = raw_payload.get("executor_artifact_url")
+            if not _task_has_any_artifact(
+                conn,
+                task_id=int(task_id),
+                task_row=task,
+                payload_artifact_url=str(raw_artifact or ""),
+            ):
+                raise HTTPException(status_code=400, detail="При отправке на проверку добавьте ссылку на артефакт выполнения")
 
         for field, value in raw_payload.items():
             if value is None or field not in allowed_fields:
                 continue
-            if field in {"title", "description", "review_comment", "executor_comment"}:
+            if field in {"title", "description", "review_comment", "executor_comment", "executor_artifact_url", "executor_artifact_title"}:
                 value = value.strip()
             if field == "status" and user["role"] != "admin":
                 if value not in {"in_progress", "pending_review", "overdue"}:
@@ -789,7 +1029,8 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
             """
             SELECT
                 id, title, description, assigned_to, created_by, priority, status,
-                due_date, estimate_hours, spent_hours, executor_comment, review_comment, acceptor_user_id
+                due_date, estimate_hours, spent_hours, executor_comment, executor_artifact_url, executor_artifact_title,
+                review_comment, acceptor_user_id
             FROM tasks
             WHERE id = ?
             """,
@@ -893,16 +1134,32 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
                 metadata={"from_estimate_hours": float(task["estimate_hours"] or 0), "to_estimate_hours": float(updated_task["estimate_hours"] or 0)},
                 created_at=update_ts,
             )
-        if float(task["spent_hours"] or 0) != float(updated_task["spent_hours"] or 0):
+        prev_spent_hours = float(task["spent_hours"] or 0)
+        next_spent_hours = float(updated_task["spent_hours"] or 0)
+        if prev_spent_hours != next_spent_hours:
             record_task_event(
                 conn,
                 int(task_id),
                 event_type="updated",
                 changed_by=int(user["id"]),
-                comment=f"Фактическое время обновлено: {float(updated_task['spent_hours'] or 0):.1f}ч",
-                metadata={"from_spent_hours": float(task["spent_hours"] or 0), "to_spent_hours": float(updated_task["spent_hours"] or 0)},
+                comment=f"Фактическое время обновлено: {next_spent_hours:.1f}ч",
+                metadata={"from_spent_hours": prev_spent_hours, "to_spent_hours": next_spent_hours},
                 created_at=update_ts,
             )
+            if next_spent_hours > prev_spent_hours:
+                delta = round(next_spent_hours - prev_spent_hours, 2)
+                auto_comment = (updated_task["executor_comment"] or "").strip() or "Фиксация фактического времени по задаче"
+                _append_worklog_entry(
+                    conn,
+                    task_id=int(task_id),
+                    user_id=int(user["id"]),
+                    hours_delta=delta,
+                    comment=auto_comment,
+                    artifact_url=str(updated_task["executor_artifact_url"] or "").strip(),
+                    artifact_title=str(updated_task["executor_artifact_title"] or "").strip(),
+                    source="auto_spent_delta",
+                    created_at=update_ts,
+                )
 
         if (task["executor_comment"] or "").strip() != (updated_task["executor_comment"] or "").strip() and prev_status == next_status:
             record_task_event(
@@ -912,6 +1169,24 @@ def update_task(task_id: int, payload: TaskUpdatePayload, request: Request, user
                 changed_by=int(user["id"]),
                 comment=(updated_task["executor_comment"] or "").strip()[:500],
                 metadata={"source": "manual_update"},
+                created_at=update_ts,
+            )
+        if (
+            str(task["executor_artifact_url"] or "").strip() != str(updated_task["executor_artifact_url"] or "").strip()
+            or str(task["executor_artifact_title"] or "").strip() != str(updated_task["executor_artifact_title"] or "").strip()
+        ):
+            record_task_event(
+                conn,
+                int(task_id),
+                event_type="executor_artifact_updated",
+                changed_by=int(user["id"]),
+                comment="Обновлен артефакт выполнения задачи",
+                metadata={
+                    "from_artifact_url": str(task["executor_artifact_url"] or "").strip(),
+                    "to_artifact_url": str(updated_task["executor_artifact_url"] or "").strip(),
+                    "from_artifact_title": str(task["executor_artifact_title"] or "").strip(),
+                    "to_artifact_title": str(updated_task["executor_artifact_title"] or "").strip(),
+                },
                 created_at=update_ts,
             )
 

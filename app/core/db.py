@@ -145,6 +145,8 @@ def init_db() -> None:
                 estimate_hours REAL NOT NULL DEFAULT 0,
                 spent_hours REAL NOT NULL DEFAULT 0,
                 executor_comment TEXT,
+                executor_artifact_url TEXT,
+                executor_artifact_title TEXT,
                 review_comment TEXT,
                 reviewed_by INTEGER,
                 reviewed_at TEXT,
@@ -175,6 +177,23 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_task_history_task_id
             ON task_history(task_id, id DESC);
+
+            CREATE TABLE IF NOT EXISTS task_worklogs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id INTEGER NOT NULL,
+                user_id INTEGER,
+                hours_delta REAL NOT NULL,
+                comment TEXT NOT NULL DEFAULT '',
+                artifact_url TEXT NOT NULL DEFAULT '',
+                artifact_title TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'manual',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_task_worklogs_task_id
+            ON task_worklogs(task_id, id DESC);
 
             CREATE TABLE IF NOT EXISTS task_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -461,6 +480,8 @@ def init_db() -> None:
         add_column_if_missing(conn, "tasks", "acceptor_user_id", "INTEGER")
         add_column_if_missing(conn, "tasks", "estimate_hours", "REAL NOT NULL DEFAULT 0")
         add_column_if_missing(conn, "tasks", "spent_hours", "REAL NOT NULL DEFAULT 0")
+        add_column_if_missing(conn, "tasks", "executor_artifact_url", "TEXT")
+        add_column_if_missing(conn, "tasks", "executor_artifact_title", "TEXT")
         add_column_if_missing(conn, "sessions", "device_id", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "sessions", "ip_address", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "sessions", "user_agent", "TEXT DEFAULT ''")
@@ -473,6 +494,8 @@ def init_db() -> None:
               AND COALESCE(TRIM(review_comment), '') <> ''
             """
         )
+        conn.execute("UPDATE tasks SET executor_artifact_url = COALESCE(executor_artifact_url, '')")
+        conn.execute("UPDATE tasks SET executor_artifact_title = COALESCE(executor_artifact_title, '')")
         conn.execute(
             """
             UPDATE tasks
@@ -548,6 +571,7 @@ def init_db() -> None:
             or "overdue" not in task_sql
             or "deadline_reminded_at" not in task_sql
             or "sla_escalated_at" not in task_sql
+            or "executor_artifact_url" not in task_sql
         ):
             conn.execute("ALTER TABLE tasks RENAME TO tasks_old")
             conn.executescript(
@@ -564,6 +588,8 @@ def init_db() -> None:
                     estimate_hours REAL NOT NULL DEFAULT 0,
                     spent_hours REAL NOT NULL DEFAULT 0,
                     executor_comment TEXT,
+                    executor_artifact_url TEXT,
+                    executor_artifact_title TEXT,
                     review_comment TEXT,
                     reviewed_by INTEGER,
                     reviewed_at TEXT,
@@ -587,6 +613,8 @@ def init_db() -> None:
             reviewed_at_expr = "reviewed_at" if "reviewed_at" in old_cols else "NULL"
             review_comment_expr = "review_comment" if "review_comment" in old_cols else "''"
             executor_comment_expr = "COALESCE(executor_comment, '')" if "executor_comment" in old_cols else "''"
+            executor_artifact_url_expr = "COALESCE(executor_artifact_url, '')" if "executor_artifact_url" in old_cols else "''"
+            executor_artifact_title_expr = "COALESCE(executor_artifact_title, '')" if "executor_artifact_title" in old_cols else "''"
             estimate_hours_expr = "COALESCE(estimate_hours, 0)" if "estimate_hours" in old_cols else "0"
             spent_hours_expr = "COALESCE(spent_hours, 0)" if "spent_hours" in old_cols else "0"
             acceptor_expr = "COALESCE(acceptor_user_id, created_by)" if "acceptor_user_id" in old_cols else "created_by"
@@ -607,6 +635,8 @@ def init_db() -> None:
                     estimate_hours,
                     spent_hours,
                     executor_comment,
+                    executor_artifact_url,
+                    executor_artifact_title,
                     review_comment,
                     reviewed_by,
                     reviewed_at,
@@ -628,6 +658,8 @@ def init_db() -> None:
                     {estimate_hours_expr},
                     {spent_hours_expr},
                     {executor_comment_expr},
+                    {executor_artifact_url_expr},
+                    {executor_artifact_title_expr},
                     {review_comment_expr},
                     {reviewed_by_expr},
                     {reviewed_at_expr},

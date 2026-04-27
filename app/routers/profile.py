@@ -46,6 +46,19 @@ def get_profile(user=Depends(current_user)) -> dict:
 @router.patch("/api/profile/me")
 def update_profile(payload: ProfilePayload, request: Request, user=Depends(current_user)) -> dict:
     with db_conn() as conn:
+        current_row = conn.execute(
+            "SELECT full_name FROM users WHERE id = ?",
+            (user["id"],),
+        ).fetchone()
+        if not current_row:
+            raise HTTPException(status_code=404, detail="Пользователь не найден")
+
+        current_full_name = (current_row["full_name"] or "").strip()
+        requested_full_name = payload.full_name.strip()
+        if user.get("role") != "admin" and requested_full_name != current_full_name:
+            raise HTTPException(status_code=403, detail="Изменение ФИО доступно только администратору")
+
+        target_full_name = requested_full_name if user.get("role") == "admin" else current_full_name
         conn.execute(
             """
             UPDATE users
@@ -53,7 +66,7 @@ def update_profile(payload: ProfilePayload, request: Request, user=Depends(curre
             WHERE id = ?
             """,
             (
-                payload.full_name.strip(),
+                target_full_name,
                 payload.bio.strip(),
                 now_utc().isoformat(),
                 user["id"],

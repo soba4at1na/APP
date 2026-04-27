@@ -14,6 +14,7 @@ function openPostEditor(post) {
   E.postPublished.checked = !!post.is_published;
   E.postSubmitBtn.textContent = 'Сохранить изменения';
   E.postCancelEdit.classList.remove('hidden');
+  E.postModal?.classList.remove('hidden');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -31,6 +32,7 @@ function openProfilePostEditor(post) {
   E.profilePostText.value = post.text || '';
   E.profilePostSubmitBtn.textContent = 'Сохранить изменения';
   E.profilePostCancelEdit.classList.remove('hidden');
+  E.profilePostModal?.classList.remove('hidden');
 }
 
 async function openPublicProfile(userId) {
@@ -258,12 +260,13 @@ async function loadOrgHeadCandidates(unitId) {
 }
 
 async function loadOrgHeadAdminPanel() {
-  if (!E.orgHeadAdmin) return;
+  if (!E.orgHeadOpenModal || !E.orgHeadAdmin) return;
   if (state.user.role !== 'admin') {
+    E.orgHeadOpenModal.classList.add('hidden');
     E.orgHeadAdmin.classList.add('hidden');
     return;
   }
-  E.orgHeadAdmin.classList.remove('hidden');
+  E.orgHeadOpenModal.classList.remove('hidden');
   if (!state.orgUnits.length) await loadMetaOptions();
 
   const currentValue = Number(E.orgHeadUnit.value || state.currentOrgUnitId || state.orgHeadUnitId || 0);
@@ -335,9 +338,12 @@ function postNode(post, onChanged = loadWall) {
   const moderationControls = post.can_moderate
     ? `<button data-mod-toggle class="ghost">${post.is_published ? 'Скрыть (модерация)' : 'Вернуть на стену'}</button><button data-mod-del class="ghost">Удалить (модерация)</button>`
     : '';
+  const metaAuthor = post.author_role === 'admin'
+    ? '<strong>Корппортал</strong>'
+    : userLinkHtml(post.author_id, post.author_name, post.author_username);
   el.innerHTML = `
     <div class="meta">
-      ${userLinkHtml(post.author_id, post.author_name, post.author_username)}
+      ${metaAuthor}
       • ${formatDateTime(post.created_at)} ${state.user.role === 'admin' ? `• ${post.is_published ? 'опубликовано' : 'черновик'}` : ''}
     </div>
     ${post.title ? `<div class="post-title">${esc(post.title)}</div>` : ''}
@@ -506,6 +512,7 @@ async function loadProfile() {
   const data = await api('/api/profile/me');
   if (!state.orgUnits.length) await loadMetaOptions();
   E.profileFullname.value = data.profile.full_name || '';
+  E.profileFullname.disabled = state.user.role !== 'admin';
   state.profileFullNameInitial = (data.profile.full_name || '').trim();
   E.profileBio.value = data.profile.bio || '';
   state.profileBioInitial = (data.profile.bio || '').trim();
@@ -521,9 +528,7 @@ async function loadProfile() {
   const orgHtml = orgId > 0
     ? orgUnitLinkHtml(orgId, orgName || 'Подразделение')
     : 'не указано';
-  E.profileOrgLink.innerHTML = '';
   E.profileWorkInfo.innerHTML = `<small class="meta-inline"><span><strong>Подразделение:</strong> ${orgHtml}</span><span><strong>Должность:</strong> ${esc(data.profile.position || 'не указана')}</span><span><strong>Кадровая:</strong> принят(а) ${esc(hireDateText)}</span><span><strong>Роль:</strong> ${esc(roleLabel(data.profile.role))}</span></small>`;
-  bindOrgLinks(E.profileOrgLink);
   bindOrgLinks(E.profileWorkInfo);
   syncProfileSaveVisibility();
   await loadProfileSessions();
@@ -537,6 +542,7 @@ async function loadProfile() {
 }
 
 async function loadStats() {
+  if (!E.stats) return;
   const data = await api('/api/dashboard/stats');
   E.stats.innerHTML = '';
   const div = document.createElement('div');
@@ -607,6 +613,7 @@ function reportInsightsCard(summary, management) {
   const completionRate = created > 0 ? Math.round((completed / created) * 100) : Number(management?.plan_fact?.completion_rate || 0);
   const overdueShare = openTasks > 0 ? Math.round((overdueTasks / openTasks) * 100) : 0;
   const reviewShare = openTasks > 0 ? Math.round((pendingReview / openTasks) * 100) : 0;
+  const flaggedEmployees = Number(management?.execution_control?.summary?.flagged || 0);
   const card = document.createElement('div');
   card.className = 'task report-card';
   card.innerHTML = `
@@ -616,6 +623,7 @@ function reportInsightsCard(summary, management) {
       <div class="report-insight"><small>Доля просроченных среди открытых</small><div><strong>${overdueShare}%</strong></div></div>
       <div class="report-insight"><small>Доля задач на проверке</small><div><strong>${reviewShare}%</strong></div></div>
       <div class="report-insight"><small>Создано / закрыто</small><div><strong>${created} / ${completed}</strong></div></div>
+      <div class="report-insight"><small>Сотрудников с флагами риска</small><div><strong>${flaggedEmployees}</strong></div></div>
     </div>
   `;
   return card;
@@ -661,7 +669,7 @@ function reportWeeklyChartCard(rows) {
 function reportDepartmentHealthCard(rows) {
   const card = document.createElement('div');
   card.className = 'task report-card';
-  card.innerHTML = '<strong>Здоровье отделов</strong>';
+  card.innerHTML = '<strong>Загрузка отделов</strong>';
   const body = document.createElement('div');
   body.className = 'stack report-scroll';
   const safe = (rows || []).slice(0, 12);
@@ -765,9 +773,14 @@ function reportKanbanCard(kanban) {
   const overload = document.createElement('div');
   overload.className = 'task';
   overload.innerHTML = `
-    <small>Лимиты: сотрудник ≤ ${limitUser || '-'}, отдел ≤ ${limitDep || '-'}</small>
-    <small>Перегруженные сотрудники: ${overloadedUsers.length ? overloadedUsers.map((u) => `${esc(u.full_name)} (${Number(u.open_tasks || 0)})`).join(', ') : 'нет'}</small>
-    <small>Перегруженные отделы: ${overloadedDeps.length ? overloadedDeps.map((d) => `${esc(d.department)} (${Number(d.open_tasks || 0)})`).join(', ') : 'нет'}</small>
+    <div class="report-kpi-grid">
+      <div class="report-kpi"><small>Лимит на сотрудника</small><strong>${limitUser || '-'}</strong></div>
+      <div class="report-kpi"><small>Лимит на отдел</small><strong>${limitDep || '-'}</strong></div>
+      <div class="report-kpi"><small>Перегруж. сотрудники</small><strong>${overloadedUsers.length}</strong></div>
+      <div class="report-kpi"><small>Перегруж. отделы</small><strong>${overloadedDeps.length}</strong></div>
+    </div>
+    <small>Сотрудники: ${overloadedUsers.length ? overloadedUsers.map((u) => `${esc(u.full_name)} (${Number(u.open_tasks || 0)})`).join(', ') : 'нет'}</small>
+    <small>Отделы: ${overloadedDeps.length ? overloadedDeps.map((d) => `${esc(d.department)} (${Number(d.open_tasks || 0)})`).join(', ') : 'нет'}</small>
   `;
   body.appendChild(overload);
   card.appendChild(body);
@@ -780,12 +793,22 @@ function reportSlaCard(sla) {
   card.innerHTML = '<strong>Сроки и скорость исполнения</strong>';
   const body = document.createElement('div');
   body.className = 'stack';
+  const overdue = Number(sla?.overdue_open || 0);
+  const due24 = Number(sla?.due_next_24h || 0);
+  const lead = Number(sla?.avg_lead_hours_90d || 0);
+  const cycle = Number(sla?.avg_cycle_hours_90d || 0);
+  const mttr = Number(sla?.mttr_hours_90d || 0);
   body.innerHTML = `
-    <div class="task"><small>Просрочено (открытых): ${Number(sla?.overdue_open || 0)}</small></div>
-    <div class="task"><small>Дедлайн в ближайшие 24ч: ${Number(sla?.due_next_24h || 0)}</small></div>
-    <div class="task"><small>Среднее время от постановки до закрытия (90д), ч: ${Number(sla?.avg_lead_hours_90d || 0)}</small></div>
-    <div class="task"><small>Среднее время активной работы (90д), ч: ${Number(sla?.avg_cycle_hours_90d || 0)}</small></div>
-    <div class="task"><small>Среднее время исправления после возврата (90д), ч: ${Number(sla?.mttr_hours_90d || 0)}</small></div>
+    <div class="report-kpi-grid">
+      <div class="report-kpi"><small>Просрочено</small><strong>${overdue}</strong></div>
+      <div class="report-kpi"><small>Дедлайн ≤24ч</small><strong>${due24}</strong></div>
+      <div class="report-kpi"><small>Lead time (ч)</small><strong>${lead}</strong></div>
+      <div class="report-kpi"><small>MTTR (ч)</small><strong>${mttr}</strong></div>
+    </div>
+    <div class="task">
+      <small>Скорость исполнения: активный цикл ${cycle}ч из общего lead ${lead}ч</small>
+      <div class="report-bar-track"><div class="report-bar-fill" style="width:${lead > 0 ? Math.max(1, Math.min(100, Math.round((cycle / lead) * 100))) : 0}%; background:#2f5f93"></div></div>
+    </div>
   `;
   card.appendChild(body);
   return card;
@@ -797,12 +820,23 @@ function reportPlanFactCard(planFact) {
   card.innerHTML = '<strong>План-факт</strong>';
   const body = document.createElement('div');
   body.className = 'stack';
+  const completion = Number(planFact?.completion_rate || 0);
+  const weeklyEstimate = Number(planFact?.weekly?.estimate_hours || 0);
+  const weeklySpent = Number(planFact?.weekly?.spent_hours || 0);
+  const monthlyEstimate = Number(planFact?.monthly?.estimate_hours || 0);
+  const monthlySpent = Number(planFact?.monthly?.spent_hours || 0);
+  const weeklyFactPct = weeklyEstimate > 0 ? Math.round((weeklySpent / weeklyEstimate) * 100) : 0;
+  const monthlyFactPct = monthlyEstimate > 0 ? Math.round((monthlySpent / monthlyEstimate) * 100) : 0;
   body.innerHTML = `
+    <div class="report-kpi-grid">
+      <div class="report-kpi"><small>Создано</small><strong>${Number(planFact?.created || 0)}</strong></div>
+      <div class="report-kpi"><small>Закрыто</small><strong>${Number(planFact?.completed || 0)}</strong></div>
+      <div class="report-kpi"><small>Доработки</small><strong>${Number(planFact?.rework || 0)}</strong></div>
+      <div class="report-kpi"><small>Закрытие</small><strong>${completion}%</strong></div>
+    </div>
     <div class="task"><small>Период: ${esc(planFact?.period === 'month' ? 'месяц' : 'неделя')}</small></div>
-    <div class="task"><small>Создано: ${Number(planFact?.created || 0)} | Закрыто: ${Number(planFact?.completed || 0)} | Доработок: ${Number(planFact?.rework || 0)}</small></div>
-    <div class="task"><small>Доля закрытия: ${Number(planFact?.completion_rate || 0)}%</small></div>
-    <div class="task"><small>7 дней: создано ${Number(planFact?.weekly?.created || 0)}, закрыто ${Number(planFact?.weekly?.completed || 0)}, доработок ${Number(planFact?.weekly?.rework || 0)}, план/факт часов ${Number(planFact?.weekly?.estimate_hours || 0)} / ${Number(planFact?.weekly?.spent_hours || 0)}</small></div>
-    <div class="task"><small>30 дней: создано ${Number(planFact?.monthly?.created || 0)}, закрыто ${Number(planFact?.monthly?.completed || 0)}, доработок ${Number(planFact?.monthly?.rework || 0)}, план/факт часов ${Number(planFact?.monthly?.estimate_hours || 0)} / ${Number(planFact?.monthly?.spent_hours || 0)}</small></div>
+    <div class="task"><small>7 дней план/факт часов: ${weeklyEstimate} / ${weeklySpent}</small><div class="report-bar-track"><div class="report-bar-fill" style="width:${Math.max(0, Math.min(100, weeklyFactPct))}%; background:${weeklyFactPct > 120 ? '#ba3b3b' : weeklyFactPct > 100 ? '#b67a1e' : '#2b7a4b'}"></div></div></div>
+    <div class="task"><small>30 дней план/факт часов: ${monthlyEstimate} / ${monthlySpent}</small><div class="report-bar-track"><div class="report-bar-fill" style="width:${Math.max(0, Math.min(100, monthlyFactPct))}%; background:${monthlyFactPct > 120 ? '#ba3b3b' : monthlyFactPct > 100 ? '#b67a1e' : '#2b7a4b'}"></div></div></div>
   `;
   card.appendChild(body);
   return card;
@@ -832,6 +866,48 @@ function reportCapacityCard(capacity) {
     row.innerHTML = `
       <small>${userLinkHtml(it.id, it.full_name, it.username)} • ${esc(it.department || 'Без отдела')}</small>
       <small>План ${Number(it.estimated_open_hours || 0)}ч, факт ${Number(it.spent_open_hours || 0)}ч / Недельная емкость ${Number(it.capacity_hours_week || 0)}ч • Загрузка ${utilizationPct}% • Риск ${esc(it.risk || '-')}</small>
+      <div class="report-bar-track"><div class="report-bar-fill" style="width:${Math.max(0, Math.min(100, utilizationPct))}%; background:${utilizationPct >= 100 ? '#ba3b3b' : utilizationPct >= 75 ? '#b67a1e' : '#2b7a4b'}"></div></div>
+    `;
+    bindProfileLinks(row);
+    body.appendChild(row);
+  });
+  card.appendChild(body);
+  return card;
+}
+
+function reportExecutionControlCard(executionControl) {
+  const card = document.createElement('div');
+  card.className = 'task report-card';
+  card.innerHTML = '<strong>Контроль исполнения</strong>';
+  const body = document.createElement('div');
+  body.className = 'stack report-scroll';
+  const summary = executionControl?.summary || {};
+  body.innerHTML = `
+    <div class="report-kpi-grid">
+      <div class="report-kpi"><small>Сотрудники</small><strong>${Number(summary.employees || 0)}</strong></div>
+      <div class="report-kpi"><small>С флагами</small><strong>${Number(summary.flagged || 0)}</strong></div>
+      <div class="report-kpi"><small>Высокий риск</small><strong>${Number(summary.high_risk || 0)}</strong></div>
+      <div class="report-kpi"><small>Низкий риск</small><strong>${Math.max(0, Number(summary.employees || 0) - Number(summary.flagged || 0))}</strong></div>
+    </div>
+  `;
+  const items = Array.isArray(executionControl?.items) ? executionControl.items.slice(0, 30) : [];
+  if (!items.length) {
+    body.innerHTML += '<div class="hint">Данные контроля исполнения пока отсутствуют.</div>';
+    card.appendChild(body);
+    return card;
+  }
+  items.forEach((it) => {
+    const flags = Array.isArray(it.flags) && it.flags.length
+      ? it.flags.map((f) => esc(f)).join(' | ')
+      : 'Флаги не выявлены';
+    const row = document.createElement('div');
+    row.className = 'task';
+    row.innerHTML = `
+      <small>${userLinkHtml(it.user_id, it.full_name, it.username)} • ${esc(it.department || 'Без отдела')} • Риск ${esc(it.risk || 'low')}</small>
+      <small>Открытых: ${Number(it.open_tasks || 0)} • Просрочено: ${Number(it.overdue_open || 0)} (${Number(it.overdue_rate_pct || 0)}%) • Нет прогресса >24ч: ${Number(it.no_progress_24h || 0)}</small>
+      <small>Start lag: ${Number(it.start_lag_h || 0)}ч • Cycle: ${Number(it.cycle_h || 0)}ч • Rework rate: ${Number(it.rework_rate_pct || 0)}% • Отклонение план/факт: ${Number(it.plan_fact_deviation_pct || 0)}%</small>
+      <small>Worklog за 7д: ${Number(it.worklog_entries_7d || 0)} записей / ${Number(it.worklog_hours_7d || 0)}ч • Без worklog в работе: ${Number(it.in_progress_without_worklog || 0)} • Перерасход без артефакта: ${Number(it.overspend_without_artifact || 0)}</small>
+      <small>${flags}</small>
     `;
     bindProfileLinks(row);
     body.appendChild(row);
@@ -906,7 +982,12 @@ function reportGoalsCard(goals, management) {
   body.className = 'stack report-scroll';
   const summary = goals?.summary || {};
   body.innerHTML = `
-    <div class="task"><small>Всего: ${Number(summary.total || 0)} • Активных: ${Number(summary.active || 0)} • Завершенных: ${Number(summary.completed || 0)}</small></div>
+    <div class="report-kpi-grid">
+      <div class="report-kpi"><small>Всего целей</small><strong>${Number(summary.total || 0)}</strong></div>
+      <div class="report-kpi"><small>Активные</small><strong>${Number(summary.active || 0)}</strong></div>
+      <div class="report-kpi"><small>Завершенные</small><strong>${Number(summary.completed || 0)}</strong></div>
+      <div class="report-kpi"><small>В прогрессе</small><strong>${Math.max(0, Number(summary.total || 0) - Number(summary.completed || 0))}</strong></div>
+    </div>
   `;
 
   const items = Array.isArray(goals?.items) ? goals.items : [];
@@ -917,12 +998,15 @@ function reportGoalsCard(goals, management) {
   }
   const taskOptions = Array.isArray(management?.options?.tasks) ? management.options.tasks : [];
   items.slice(0, 30).forEach((g) => {
+    const progress = Number(g.progress_percent || 0);
+    const progressColor = progress >= 80 ? '#2b7a4b' : progress >= 50 ? '#b67a1e' : '#ba3b3b';
     const row = document.createElement('div');
     row.className = 'task';
     row.innerHTML = `
       <strong>${esc(g.title)}</strong>
       <div><small>Владелец: ${g.owner_user_id ? userLinkHtml(g.owner_user_id, g.owner_name || 'Пользователь', g.owner_username || '') : 'не назначен'} • Статус: ${esc(g.status)}</small></div>
-      <div><small>Прогресс: ${Number(g.progress_percent || 0)}% • Связанные задачи: ${Number(g.linked_done || 0)}/${Number(g.linked_tasks || 0)}</small></div>
+      <div class="report-bar-track"><div class="report-bar-fill" style="width:${Math.max(0, Math.min(100, progress))}%; background:${progressColor}"></div></div>
+      <div><small>Прогресс: ${progress}% • Связанные задачи: ${Number(g.linked_done || 0)}/${Number(g.linked_tasks || 0)}</small></div>
       <div class="row">
         <select data-goal-status>
           <option value="active" ${g.status === 'active' ? 'selected' : ''}>Активна</option>
@@ -984,8 +1068,20 @@ function reportRisksCard(risks) {
   const body = document.createElement('div');
   body.className = 'stack report-scroll';
   const summary = risks?.summary || {};
+  const highOpen = Number(summary.high_open || 0);
+  const open = Number(summary.open || 0);
+  const highShare = open > 0 ? Math.round((highOpen / open) * 100) : 0;
   body.innerHTML = `
-    <div class="task"><small>Всего: ${Number(summary.total || 0)} • Открыто: ${Number(summary.open || 0)} • Высокий риск: ${Number(summary.high_open || 0)} • Срок ≤72ч: ${Number(summary.due_soon_72h || 0)}</small></div>
+    <div class="report-kpi-grid">
+      <div class="report-kpi"><small>Всего рисков</small><strong>${Number(summary.total || 0)}</strong></div>
+      <div class="report-kpi"><small>Открытые</small><strong>${open}</strong></div>
+      <div class="report-kpi"><small>Высокие (открытые)</small><strong>${highOpen}</strong></div>
+      <div class="report-kpi"><small>Реакция ≤ 72ч</small><strong>${Number(summary.due_soon_72h || 0)}</strong></div>
+    </div>
+    <div class="task">
+      <small>Доля высоких среди открытых: ${highShare}%</small>
+      <div class="report-bar-track"><div class="report-bar-fill" style="width:${Math.max(0, Math.min(100, highShare))}%; background:${highShare >= 50 ? '#ba3b3b' : highShare >= 25 ? '#b67a1e' : '#2b7a4b'}"></div></div>
+    </div>
   `;
   const items = Array.isArray(risks?.items) ? risks.items : [];
   if (!items.length) {
@@ -994,11 +1090,15 @@ function reportRisksCard(risks) {
     return card;
   }
   items.slice(0, 40).forEach((r) => {
+    const score = Number(r.risk_score || 0);
+    const scorePct = Math.round((score / 25) * 100);
+    const scoreColor = score >= 16 ? '#ba3b3b' : score >= 9 ? '#b67a1e' : '#2b7a4b';
     const row = document.createElement('div');
     row.className = 'task';
     row.innerHTML = `
       <strong>${esc(r.title)}</strong>
-      <div><small>Задача: ${esc(r.task_title || '-')} | Уровень риска: ${Number(r.risk_score || 0)} (${Number(r.probability || 0)}x${Number(r.impact || 0)})</small></div>
+      <div><small>Задача: ${esc(r.task_title || '-')} | Уровень: ${score} (${Number(r.probability || 0)}x${Number(r.impact || 0)})</small></div>
+      <div class="report-bar-track"><div class="report-bar-fill" style="width:${Math.max(0, Math.min(100, scorePct))}%; background:${scoreColor}"></div></div>
       <div><small>Владелец: ${r.owner_user_id ? userLinkHtml(r.owner_user_id, r.owner_name || 'Пользователь', r.owner_username || '') : 'не назначен'} | Дедлайн реакции: ${r.response_deadline ? esc(formatDateTime(r.response_deadline)) : '-'}</small></div>
       <div class="row">
         <select data-risk-status>
@@ -1055,6 +1155,7 @@ async function loadReports() {
   E.reportsSla.innerHTML = '';
   E.reportsPlanFact.innerHTML = '';
   E.reportsCapacity.innerHTML = '';
+  E.reportsExecution.innerHTML = '';
   E.reportsGoals.innerHTML = '';
   E.reportsRisks.innerHTML = '';
 
@@ -1097,6 +1198,7 @@ async function loadReports() {
   E.reportsSla.appendChild(reportSlaCard(management.sla || {}));
   E.reportsPlanFact.appendChild(reportPlanFactCard(management.plan_fact || {}));
   E.reportsCapacity.appendChild(reportCapacityCard(management.capacity || {}));
+  E.reportsExecution.appendChild(reportExecutionControlCard(management.execution_control || {}));
   E.reportsGoals.appendChild(reportGoalsCard(management.goals || {}, management || {}));
   E.reportsRisks.appendChild(reportRisksCard(management.risks || {}));
   fillReportsManagementOptions(management || {});
@@ -1164,7 +1266,7 @@ async function loadNotifications() {
       },
     },
   );
-  E.notificationsMarkRead.classList.toggle('hidden', state.notificationsUnread <= 0);
+  E.notificationsMarkRead?.classList.toggle('hidden', state.notificationsUnread <= 0);
 }
 
 async function loadNotificationsPage() {
@@ -1197,10 +1299,17 @@ function taskHistoryItemNode(item) {
   const actor = item.changed_by
     ? userLinkHtml(item.changed_by, item.actor_name || `Пользователь #${item.changed_by}`, item.actor_username || '')
     : 'Система';
+  const meta = item.metadata || {};
   const statusTrail = item.to_status
     ? `<span>${statusLabel(item.from_status || 'new')} → ${statusLabel(item.to_status)}</span>`
     : '';
   const note = item.comment ? `<div>${esc(item.comment)}</div>` : '';
+  const worklogMeta = item.event_type === 'worklog_added'
+    ? `<div><small>Добавлено часов: +${Number(meta.hours_delta || 0)}${meta.artifact_url ? ` • Артефакт: <a href="${esc(meta.artifact_url)}" target="_blank">${esc(meta.artifact_title || 'ссылка')}</a>` : ''}</small></div>`
+    : '';
+  const artifactMeta = item.event_type === 'executor_artifact_updated'
+    ? `<div><small>${meta.to_artifact_url ? `Новая ссылка: <a href="${esc(meta.to_artifact_url)}" target="_blank">${esc(meta.to_artifact_title || meta.to_artifact_url)}</a>` : 'Артефакт очищен'}</small></div>`
+    : '';
   node.innerHTML = `
     <div class="task-history-meta">
       <strong>${esc(taskEventLabel(item.event_type))}</strong>
@@ -1209,6 +1318,8 @@ function taskHistoryItemNode(item) {
     <div><small>Кто: ${actor}</small></div>
     ${statusTrail ? `<div><small>${statusTrail}</small></div>` : ''}
     ${note}
+    ${worklogMeta}
+    ${artifactMeta}
   `;
   bindProfileLinks(node);
   return node;
@@ -1406,14 +1517,39 @@ function taskNode(t) {
   const employeeControls = isEmployeeEditor
     ? `
       <div class="form-col max-500">
-        <select data-status>
+        <label class="field-labeled">
+          <span>Статус задачи</span>
+          <select data-status>
           ${employeeCurrentState}
           <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>${statusLabel('in_progress')}</option>
           <option value="pending_review" ${t.status === 'pending_review' ? 'selected' : ''}>${statusLabel('pending_review')}</option>
-        </select>
-        <input data-spent-hours type="number" min="0" max="500" step="0.5" value="${Number(t.spent_hours || 0)}" placeholder="Факт, ч" />
-        <textarea data-executor-comment placeholder="Комментарий о выполнении (обязателен при отправке на проверку)">${esc(t.executor_comment || '')}</textarea>
-        <button data-save class="hidden">Сохранить</button>
+          </select>
+        </label>
+        <label class="field-labeled">
+          <span>Фактические часы (накопительно)</span>
+          <input data-spent-hours type="number" min="0" max="500" step="0.5" value="${Number(t.spent_hours || 0)}" placeholder="Например: 12.5" />
+        </label>
+        <label class="field-labeled">
+          <span>Комментарий исполнителя</span>
+          <textarea data-executor-comment placeholder="Что сделано по задаче">${esc(t.executor_comment || '')}</textarea>
+        </label>
+        <label class="field-labeled">
+          <span>Название артефакта</span>
+          <input data-artifact-title placeholder="Например: Отчет о выполнении" value="${esc(t.executor_artifact_title || '')}" />
+        </label>
+        <label class="field-labeled">
+          <span>Ссылка на артефакт</span>
+          <input data-artifact-url placeholder="https://..." value="${esc(t.executor_artifact_url || '')}" />
+        </label>
+        <div class="row">
+          <label class="field-labeled compact">
+            <span>Часы в рабочую запись</span>
+            <input data-worklog-hours type="number" min="0.1" max="24" step="0.1" placeholder="0.1 - 24" />
+          </label>
+          <button data-worklog-add class="ghost" type="button">Добавить рабочую запись</button>
+        </div>
+        <small class="hint">При статусе «В работе» комментарий и артефакт пойдут в рабочую запись. При «На проверке» те же поля используются для отправки на проверку (обязательны).</small>
+        <button data-save class="hidden">Сохранить изменения</button>
         ${t.status === 'overdue' ? '<button data-send-overdue class="ghost" type="button">Отправить просроченную на проверку</button>' : ''}
       </div>
     `
@@ -1421,18 +1557,38 @@ function taskNode(t) {
 
   const adminControls = isAdminEditor
     ? `
-      <select data-status>
+      <label class="field-labeled">
+        <span>Статус задачи</span>
+        <select data-status>
         <option value="new" ${t.status === 'new' ? 'selected' : ''}>${statusLabel('new')}</option>
         <option value="overdue" ${t.status === 'overdue' ? 'selected' : ''}>${statusLabel('overdue')}</option>
         <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>${statusLabel('in_progress')}</option>
         <option value="pending_review" ${t.status === 'pending_review' ? 'selected' : ''}>${statusLabel('pending_review')}</option>
         <option value="rework" ${t.status === 'rework' ? 'selected' : ''}>${statusLabel('rework')}</option>
         <option value="archived" ${t.status === 'archived' ? 'selected' : ''}>${statusLabel('archived')}</option>
-      </select>
-      <select data-acceptor>${acceptorOptions}</select>
-      <input data-estimate-hours type="number" min="0" max="500" step="0.5" value="${Number(t.estimate_hours || 0)}" placeholder="План, ч" />
-      <input data-spent-hours type="number" min="0" max="500" step="0.5" value="${Number(t.spent_hours || 0)}" placeholder="Факт, ч" />
-      <button data-save class="ghost hidden">Сохранить</button>
+        </select>
+      </label>
+      <label class="field-labeled">
+        <span>Проверяющий</span>
+        <select data-acceptor>${acceptorOptions}</select>
+      </label>
+      <label class="field-labeled">
+        <span>Плановые часы</span>
+        <input data-estimate-hours type="number" min="0" max="500" step="0.5" value="${Number(t.estimate_hours || 0)}" placeholder="Например: 8" />
+      </label>
+      <label class="field-labeled">
+        <span>Фактические часы</span>
+        <input data-spent-hours type="number" min="0" max="500" step="0.5" value="${Number(t.spent_hours || 0)}" placeholder="Например: 10.5" />
+      </label>
+      <label class="field-labeled">
+        <span>Название артефакта</span>
+        <input data-artifact-title placeholder="Например: Отчет" value="${esc(t.executor_artifact_title || '')}" />
+      </label>
+      <label class="field-labeled">
+        <span>Ссылка на артефакт</span>
+        <input data-artifact-url placeholder="https://..." value="${esc(t.executor_artifact_url || '')}" />
+      </label>
+      <button data-save class="ghost hidden">Сохранить изменения</button>
     `
     : '';
 
@@ -1452,10 +1608,11 @@ function taskNode(t) {
     </small>
     ${reviewerLine}
     ${t.executor_comment ? `<small class="meta-inline"><span><strong>Отчет исполнителя:</strong> ${esc(t.executor_comment)}</span></small>` : ''}
+    ${t.executor_artifact_url ? `<small class="meta-inline"><span><strong>Артефакт:</strong> <a href="${esc(t.executor_artifact_url)}" target="_blank">${esc(t.executor_artifact_title || t.executor_artifact_url)}</a></span></small>` : '<small class="meta-inline"><span><strong>Артефакт:</strong> не прикреплен</span></small>'}
+    <small class="meta-inline"><span><strong>Рабочих записей:</strong> ${Number(t.worklog_entries || 0)} • Часы в worklog: ${Number(t.worklog_hours || 0)}ч${t.last_worklog_at ? ` • Последняя запись: ${esc(formatDateTime(t.last_worklog_at))}` : ''}</span></small>
     ${t.review_comment ? `<small class="meta-inline"><span><strong>Комментарий проверяющего:</strong> ${esc(t.review_comment)}</span></small>` : ''}
+    ${(employeeControls || adminControls) ? `<details class="task-actions"><summary>Изменить задачу</summary><div class="row">${employeeControls}${adminControls}</div></details>` : ''}
     <div class="row">
-      ${employeeControls}
-      ${adminControls}
       ${t.can_review ? '<button data-approve>Подтвердить</button><button data-rework class="ghost">На доработку</button>' : ''}
       ${state.user.role === 'admin' ? '<button data-del class="ghost">Удалить</button>' : ''}
       <button data-history-toggle class="ghost">История</button>
@@ -1468,12 +1625,17 @@ function taskNode(t) {
   const spentHoursInput = div.querySelector('[data-spent-hours]');
   const estimateHoursInput = div.querySelector('[data-estimate-hours]');
   const executorCommentInput = div.querySelector('[data-executor-comment]');
+  const artifactTitleInput = div.querySelector('[data-artifact-title]');
+  const artifactUrlInput = div.querySelector('[data-artifact-url]');
+  const worklogHoursInput = div.querySelector('[data-worklog-hours]');
   const saveBtn = div.querySelector('[data-save]');
   const initialStatus = statusSelect?.value || '';
   const initialAcceptor = acceptorSelect?.value || '';
   const initialSpentHours = spentHoursInput?.value || '';
   const initialEstimateHours = estimateHoursInput?.value || '';
   const initialExecutorComment = (executorCommentInput?.value || '').trim();
+  const initialArtifactTitle = (artifactTitleInput?.value || '').trim();
+  const initialArtifactUrl = (artifactUrlInput?.value || '').trim();
 
   const syncTaskSaveVisibility = () => {
     if (!saveBtn || !statusSelect) return;
@@ -1490,15 +1652,39 @@ function taskNode(t) {
     const commentChanged = executorCommentInput
       ? executorCommentInput.value.trim() !== initialExecutorComment
       : false;
-    saveBtn.classList.toggle('hidden', !(statusChanged || commentChanged || spentChanged || estimateChanged || acceptorChanged));
+    const artifactTitleChanged = artifactTitleInput
+      ? artifactTitleInput.value.trim() !== initialArtifactTitle
+      : false;
+    const artifactUrlChanged = artifactUrlInput
+      ? artifactUrlInput.value.trim() !== initialArtifactUrl
+      : false;
+    saveBtn.classList.toggle('hidden', !(statusChanged || commentChanged || spentChanged || estimateChanged || acceptorChanged || artifactTitleChanged || artifactUrlChanged));
   };
 
-  statusSelect?.addEventListener('change', syncTaskSaveVisibility);
+  const syncEmployeeActionMode = () => {
+    if (!isEmployeeEditor || !statusSelect) return;
+    const mode = statusSelect.value;
+    const worklogBtn = div.querySelector('[data-worklog-add]');
+    if (worklogBtn) {
+      worklogBtn.classList.toggle('hidden', mode !== 'in_progress');
+    }
+    if (saveBtn) {
+      saveBtn.textContent = mode === 'pending_review' ? 'Отправить на проверку' : 'Сохранить изменения';
+    }
+  };
+
+  statusSelect?.addEventListener('change', () => {
+    syncTaskSaveVisibility();
+    syncEmployeeActionMode();
+  });
   acceptorSelect?.addEventListener('change', syncTaskSaveVisibility);
   spentHoursInput?.addEventListener('input', syncTaskSaveVisibility);
   estimateHoursInput?.addEventListener('input', syncTaskSaveVisibility);
   executorCommentInput?.addEventListener('input', syncTaskSaveVisibility);
+  artifactTitleInput?.addEventListener('input', syncTaskSaveVisibility);
+  artifactUrlInput?.addEventListener('input', syncTaskSaveVisibility);
   syncTaskSaveVisibility();
+  syncEmployeeActionMode();
 
   div.querySelector('[data-save]')?.addEventListener('click', async () => {
     const status = statusSelect?.value;
@@ -1509,6 +1695,20 @@ function taskNode(t) {
       if (nextComment !== initialExecutorComment) payload.executor_comment = nextComment;
       if ((payload.status || status) === 'pending_review' && !(payload.executor_comment ?? nextComment)) {
         toast('Добавьте комментарий о выполненной работе перед отправкой на проверку', true);
+        return;
+      }
+    }
+    if (artifactTitleInput) {
+      const nextTitle = artifactTitleInput.value.trim();
+      if (nextTitle !== initialArtifactTitle) payload.executor_artifact_title = nextTitle;
+    }
+    if (artifactUrlInput) {
+      const nextUrl = artifactUrlInput.value.trim();
+      if (nextUrl !== initialArtifactUrl) payload.executor_artifact_url = nextUrl;
+      const artifactCandidate = nextUrl || String(t.executor_artifact_url || '').trim();
+      const worklogArtifacts = Number(t.worklog_artifacts_count || 0);
+      if ((payload.status || status) === 'pending_review' && !artifactCandidate && worklogArtifacts <= 0) {
+        toast('Перед отправкой на проверку добавьте ссылку на артефакт выполнения', true);
         return;
       }
     }
@@ -1529,15 +1729,51 @@ function taskNode(t) {
     await loadTasks();
     await loadStats();
   });
+  div.querySelector('[data-worklog-add]')?.addEventListener('click', async () => {
+    const hours = Number(String(worklogHoursInput?.value || '').replace(',', '.'));
+    const comment = (executorCommentInput?.value || '').trim();
+    const artifactUrl = (artifactUrlInput?.value || '').trim();
+    const artifactTitle = (artifactTitleInput?.value || '').trim();
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
+      toast('Укажите +часы в диапазоне 0.1-24', true);
+      return;
+    }
+    if (!comment || comment.length < 3) {
+      toast('Добавьте короткий комментарий о проделанной работе (минимум 3 символа)', true);
+      return;
+    }
+    await api(`/api/tasks/${t.id}/worklogs`, {
+      method: 'POST',
+      body: JSON.stringify({
+        hours,
+        comment,
+        artifact_url: artifactUrl || null,
+        artifact_title: artifactTitle || null,
+      }),
+    });
+    toast('Рабочая запись добавлена');
+    await loadTasks();
+    await loadStats();
+  });
   div.querySelector('[data-send-overdue]')?.addEventListener('click', async () => {
     const typed = prompt('Комментарий для проверки (что выполнено):', (executorCommentInput?.value || '').trim());
     if (!typed || !typed.trim()) {
       toast('Нужен комментарий для отправки на проверку', true);
       return;
     }
+    const artifact = prompt('Ссылка на артефакт выполнения (обязательно):', (artifactUrlInput?.value || '').trim());
+    if (!artifact || !artifact.trim()) {
+      toast('Нужна ссылка на артефакт выполнения', true);
+      return;
+    }
     await api(`/api/tasks/${t.id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ status: 'pending_review', executor_comment: typed.trim() }),
+      body: JSON.stringify({
+        status: 'pending_review',
+        executor_comment: typed.trim(),
+        executor_artifact_url: artifact.trim(),
+        executor_artifact_title: (artifactTitleInput?.value || '').trim(),
+      }),
     });
     await loadTasks();
     await loadStats();
@@ -1733,16 +1969,20 @@ async function loadTaskRequests() {
   E.taskRequestList.innerHTML = '';
   E.taskRequestFilterStatus.value = state.taskRequestFilterStatus || '';
   if (E.taskRequestSearch) E.taskRequestSearch.value = state.taskRequestSearch || '';
+  E.taskRequestCreateModal?.classList.add('hidden');
 
   if (state.user.role === 'admin') {
     E.taskRequestForm.classList.add('hidden');
+    E.taskRequestOpenCreate?.classList.add('hidden');
     if (E.taskRequestTargetLoad) E.taskRequestTargetLoad.textContent = '';
   } else {
     const manageable = await api('/api/tasks/manageable-users');
     if (!manageable.is_org_head) {
       E.taskRequestForm.classList.add('hidden');
+      E.taskRequestOpenCreate?.classList.add('hidden');
     } else {
       E.taskRequestForm.classList.remove('hidden');
+      E.taskRequestOpenCreate?.classList.remove('hidden');
       E.taskRequestTarget.innerHTML = '';
       const items = manageable.items || [];
       items.forEach((u) => {
@@ -2098,6 +2338,7 @@ function renderAuditList() {
       TASK_DELETED: 'удалил задачу',
       TASK_APPROVED: 'подтвердил выполнение задачи',
       TASK_RETURNED_FOR_REWORK: 'отправил задачу на доработку',
+      TASK_WORKLOG_ADDED: 'добавил рабочую запись по задаче',
       TASK_SLA_ESCALATED: 'получил SLA-эскалацию задачи',
       TASK_DEADLINE_REMINDER_SENT: 'получил автонапоминание по сроку задачи',
       TASK_AUTO_CREATED_FROM_TEMPLATE: 'получил автоматически созданную задачу по расписанию',
@@ -2639,6 +2880,7 @@ async function loadFriends() {
   } else {
     incomingItems.forEach((r) => E.friendsIncomingList.appendChild(incomingCard(r)));
   }
+  if (E.friendsIncomingSummary) E.friendsIncomingSummary.textContent = `Входящие заявки (${incomingItems.length})`;
 
   E.friendsOutgoingList.innerHTML = '';
   if (!outgoingItems.length) {
@@ -2649,6 +2891,7 @@ async function loadFriends() {
   } else {
     outgoingItems.forEach((r) => E.friendsOutgoingList.appendChild(outgoingCard(r)));
   }
+  if (E.friendsOutgoingSummary) E.friendsOutgoingSummary.textContent = `Исходящие заявки (${outgoingItems.length})`;
 
   E.friendsList.innerHTML = '';
   if (!friendItems.length) {
@@ -2852,8 +3095,11 @@ function initAuthView() {
   E.miniName.innerHTML = userLinkHtml(state.user.id, state.user.full_name, state.user.username);
   bindProfileLinks(E.miniName);
   if (E.miniAvatar) E.miniAvatar.textContent = userInitials(state.user.full_name);
-  E.miniRole.textContent = `${roleLabel(state.user.role)} • ${departmentLabel(state.user.department || state.user.org_unit_name || 'Без подразделения')}`;
+  const headTitle = state.user.is_org_head ? 'Руководитель подразделения' : '';
+  const positionTitle = (state.user.position || '').trim() || headTitle || roleLabel(state.user.role);
+  E.miniRole.textContent = `${positionTitle} • ${departmentLabel(state.user.department || state.user.org_unit_name || 'Без подразделения')}`;
   E.postForm.classList.toggle('hidden', state.user.role !== 'admin');
+  E.postOpenModal?.classList.toggle('hidden', state.user.role !== 'admin');
   E.publishWrap.classList.toggle('hidden', state.user.role !== 'admin');
   E.publishHint.classList.toggle('hidden', state.user.role !== 'admin');
   E.taskForm.classList.toggle('hidden', state.user.role !== 'admin');
@@ -2878,9 +3124,13 @@ function initAuthView() {
     E.taskFilterMyReview.classList.toggle('hidden', !state.user);
   }
   E.docForm.classList.toggle('hidden', state.user.role !== 'admin');
+  E.docOpenModal?.classList.toggle('hidden', state.user.role !== 'admin');
   E.profilePostsBlock.classList.toggle('hidden', state.user.role === 'admin');
+  E.profilePostOpenModal?.classList.toggle('hidden', state.user.role === 'admin');
   E.profilePostForm.classList.toggle('hidden', state.user.role === 'admin');
   E.taskRequestForm?.classList.add('hidden');
+  E.taskRequestOpenCreate?.classList.add('hidden');
+  if (E.profileFullname) E.profileFullname.disabled = state.user.role !== 'admin';
 }
 
 function showLoginScreen() {
@@ -2941,6 +3191,3 @@ async function bootstrap() {
     showLoginScreen();
   }
 }
-
-
-

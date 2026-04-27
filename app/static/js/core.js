@@ -26,6 +26,9 @@ const E = {
   publishWrap: document.getElementById('publish-wrap'),
   publishHint: document.getElementById('publish-hint'),
   postForm: document.getElementById('post-form'),
+  postOpenModal: document.getElementById('post-open-modal'),
+  postModal: document.getElementById('post-modal'),
+  postCloseModal: document.getElementById('post-close-modal'),
   postTitle: document.getElementById('post-title'),
   postText: document.getElementById('post-text'),
   postPublished: document.getElementById('post-published'),
@@ -38,7 +41,6 @@ const E = {
   profileRoleInfo: document.getElementById('profile-role-info'),
   profileWorkInfo: document.getElementById('profile-work-info'),
   profileHr: document.getElementById('profile-hr'),
-  profileOrgLink: document.getElementById('profile-org-link'),
   profileSaveBtn: document.getElementById('profile-save-btn'),
   profileSessionsToggle: document.getElementById('profile-sessions-toggle'),
   profileSessionsRevokeOthers: document.getElementById('profile-sessions-revoke-others'),
@@ -48,6 +50,9 @@ const E = {
   forcePasswordNew: document.getElementById('force-password-new'),
   forcePasswordConfirm: document.getElementById('force-password-confirm'),
   profilePostsBlock: document.getElementById('profile-posts-block'),
+  profilePostOpenModal: document.getElementById('profile-post-open-modal'),
+  profilePostModal: document.getElementById('profile-post-modal'),
+  profilePostCloseModal: document.getElementById('profile-post-close-modal'),
   profilePostForm: document.getElementById('profile-post-form'),
   profilePostTitle: document.getElementById('profile-post-title'),
   profilePostText: document.getElementById('profile-post-text'),
@@ -55,13 +60,18 @@ const E = {
   profilePostCancelEdit: document.getElementById('profile-post-cancel-edit'),
   profilePostList: document.getElementById('profile-post-list'),
   passwordForm: document.getElementById('password-form'),
+  passwordOpenModal: document.getElementById('password-open-modal'),
+  passwordModal: document.getElementById('password-modal'),
+  passwordCloseModal: document.getElementById('password-close-modal'),
   passwordCurrent: document.getElementById('password-current'),
   passwordNew: document.getElementById('password-new'),
   passwordConfirm: document.getElementById('password-confirm'),
   publicProfileCard: document.getElementById('public-profile-card'),
   orgTree: document.getElementById('org-tree'),
   orgUnitDetails: document.getElementById('org-unit-details'),
+  orgHeadOpenModal: document.getElementById('org-head-open-modal'),
   orgHeadAdmin: document.getElementById('org-head-admin'),
+  orgHeadCloseModal: document.getElementById('org-head-close-modal'),
   orgHeadUnit: document.getElementById('org-head-unit'),
   orgHeadUser: document.getElementById('org-head-user'),
   orgHeadPrevPosition: document.getElementById('org-head-prev-position'),
@@ -116,6 +126,9 @@ const E = {
   taskTemplateRefresh: document.getElementById('task-template-refresh'),
   taskTemplateList: document.getElementById('task-template-list'),
   taskRequestForm: document.getElementById('task-request-form'),
+  taskRequestOpenCreate: document.getElementById('task-request-open-create'),
+  taskRequestCreateModal: document.getElementById('task-request-create-modal'),
+  taskRequestCreateClose: document.getElementById('task-request-create-close'),
   taskRequestTargetSearch: document.getElementById('task-request-target-search'),
   taskRequestTarget: document.getElementById('task-request-target'),
   taskRequestTargetLoad: document.getElementById('task-request-target-load'),
@@ -133,6 +146,8 @@ const E = {
   reportsExportJson: document.getElementById('reports-export-json'),
   reportsExportHtml: document.getElementById('reports-export-html'),
   reportsExportPdf: document.getElementById('reports-export-pdf'),
+  reportsOpenGoal: document.getElementById('reports-open-goal'),
+  reportsOpenRisk: document.getElementById('reports-open-risk'),
   reportsSummary: document.getElementById('reports-summary'),
   reportsStatus: document.getElementById('reports-status'),
   reportsPriority: document.getElementById('reports-priority'),
@@ -144,6 +159,7 @@ const E = {
   reportsSla: document.getElementById('reports-sla'),
   reportsPlanFact: document.getElementById('reports-planfact'),
   reportsCapacity: document.getElementById('reports-capacity'),
+  reportsExecution: document.getElementById('reports-execution'),
   reportsGoals: document.getElementById('reports-goals'),
   reportsRisks: document.getElementById('reports-risks'),
   goalForm: document.getElementById('goal-form'),
@@ -155,6 +171,8 @@ const E = {
   goalCurrent: document.getElementById('goal-current'),
   goalPeriodStart: document.getElementById('goal-period-start'),
   goalPeriodEnd: document.getElementById('goal-period-end'),
+  goalModal: document.getElementById('goal-modal'),
+  goalClose: document.getElementById('goal-close'),
   riskForm: document.getElementById('risk-form'),
   riskTask: document.getElementById('risk-task'),
   riskTitle: document.getElementById('risk-title'),
@@ -164,7 +182,12 @@ const E = {
   riskProbability: document.getElementById('risk-probability'),
   riskImpact: document.getElementById('risk-impact'),
   riskDeadline: document.getElementById('risk-deadline'),
+  riskModal: document.getElementById('risk-modal'),
+  riskClose: document.getElementById('risk-close'),
   docForm: document.getElementById('doc-form'),
+  docOpenModal: document.getElementById('doc-open-modal'),
+  docCreateModal: document.getElementById('doc-create-modal'),
+  docCreateClose: document.getElementById('doc-create-close'),
   docTitle: document.getElementById('doc-title'),
   docUrl: document.getElementById('doc-url'),
   docFile: document.getElementById('doc-file'),
@@ -253,6 +276,10 @@ const E = {
   friendsSearch: document.getElementById('friends-search'),
   friendsIncomingList: document.getElementById('friends-incoming-list'),
   friendsOutgoingList: document.getElementById('friends-outgoing-list'),
+  friendsIncomingDetails: document.getElementById('friends-incoming-details'),
+  friendsOutgoingDetails: document.getElementById('friends-outgoing-details'),
+  friendsIncomingSummary: document.getElementById('friends-incoming-summary'),
+  friendsOutgoingSummary: document.getElementById('friends-outgoing-summary'),
   friendsList: document.getElementById('friends-list'),
   friendsDiscoverList: document.getElementById('friends-discover-list'),
   notificationsRefresh: document.getElementById('notifications-refresh'),
@@ -372,6 +399,8 @@ const TASK_EVENT_LABELS = {
   deadline_changed: 'Изменение срока',
   priority_changed: 'Изменение приоритета',
   executor_comment_updated: 'Комментарий исполнителя',
+  executor_artifact_updated: 'Артефакт выполнения',
+  worklog_added: 'Рабочая запись',
   sla_escalated: 'SLA-эскалация',
   deadline_reminder_sent: 'Напоминание о дедлайне',
   updated: 'Обновление',
@@ -640,7 +669,7 @@ function syncProfileSaveVisibility() {
   if (!E.profileSaveBtn) return;
   const current = (E.profileFullname?.value || '').trim();
   const currentBio = (E.profileBio?.value || '').trim();
-  const changedName = Boolean(current) && current !== state.profileFullNameInitial;
+  const changedName = state.user?.role === 'admin' && Boolean(current) && current !== state.profileFullNameInitial;
   const changedBio = currentBio !== state.profileBioInitial;
   const changed = changedName || changedBio;
   E.profileSaveBtn.classList.toggle('hidden', !changed);
@@ -691,6 +720,14 @@ function closeTransientOverlays() {
   E.taskFiltersModal?.classList.add('hidden');
   E.taskTemplatesModal?.classList.add('hidden');
   E.userCreateModal?.classList.add('hidden');
+  E.goalModal?.classList.add('hidden');
+  E.riskModal?.classList.add('hidden');
+  E.postModal?.classList.add('hidden');
+  E.profilePostModal?.classList.add('hidden');
+  E.passwordModal?.classList.add('hidden');
+  E.docCreateModal?.classList.add('hidden');
+  E.taskRequestCreateModal?.classList.add('hidden');
+  E.orgHeadAdmin?.classList.add('hidden');
 }
 
 function setMenuCollapsed(collapsed) {

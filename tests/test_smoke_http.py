@@ -157,11 +157,30 @@ class SmokeHttpTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
 
+        status, worklog_created = api_call(
+            f"/api/tasks/{task_id}/worklogs",
+            method="POST",
+            token=self.employee_token,
+            payload={
+                "hours": 1.0,
+                "comment": "Выполнил основной этап",
+                "artifact_url": "https://example.com/worklog-proof",
+                "artifact_title": "Пруф выполнения",
+            },
+        )
+        self.assertEqual(status, 200, worklog_created)
+        self.assertIn("worklog_id", worklog_created)
+
         status, _ = api_call(
             f"/api/tasks/{task_id}",
             method="PATCH",
             token=self.employee_token,
-            payload={"status": "pending_review", "executor_comment": "Завершено, отправляю на проверку"},
+            payload={
+                "status": "pending_review",
+                "executor_comment": "Завершено, отправляю на проверку",
+                "executor_artifact_title": "Ссылка на результат",
+                "executor_artifact_url": "https://example.com/result",
+            },
         )
         self.assertEqual(status, 200)
 
@@ -171,6 +190,7 @@ class SmokeHttpTests(unittest.TestCase):
         self.assertGreaterEqual(len(items), 3)
         events = {item["event_type"] for item in items}
         self.assertIn("created", events)
+        self.assertIn("worklog_added", events)
         self.assertIn("submitted_for_review", events)
         self.assertTrue(any(item.get("to_status") == "pending_review" for item in items))
 

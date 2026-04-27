@@ -56,6 +56,7 @@ E.postForm.addEventListener('submit', async (e) => {
       toast('Пост добавлен');
     }
     resetPostEditor();
+    E.postModal?.classList.add('hidden');
     await loadWall();
     await loadStats();
   } catch (err) {
@@ -99,6 +100,7 @@ E.profilePostForm?.addEventListener('submit', async (e) => {
       toast('Запись добавлена в личную ленту');
     }
     resetProfilePostEditor();
+    E.profilePostModal?.classList.add('hidden');
     await loadMyProfilePosts();
     await loadWall();
     await loadStats();
@@ -114,6 +116,15 @@ E.profilePostCancelEdit?.addEventListener('click', () => {
 E.postSearch.addEventListener('input', async (e) => {
   state.search = e.target.value;
   await loadWall();
+});
+E.postOpenModal?.addEventListener('click', () => {
+  E.postModal?.classList.remove('hidden');
+});
+E.postCloseModal?.addEventListener('click', () => {
+  E.postModal?.classList.add('hidden');
+});
+E.postModal?.addEventListener('click', (e) => {
+  if (e.target === E.postModal) E.postModal.classList.add('hidden');
 });
 
 E.menuToggle?.addEventListener('click', () => {
@@ -131,17 +142,22 @@ E.docsTypeFilter?.addEventListener('change', async () => {
 E.profileForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
+    const isAdmin = state.user?.role === 'admin';
     const fullName = E.profileFullname.value.trim();
     const bio = (E.profileBio?.value || '').trim();
-    if (!fullName) {
+    if (isAdmin && !fullName) {
       toast('ФИО не может быть пустым', true);
       return;
     }
-    const unchanged = fullName === state.profileFullNameInitial && bio === state.profileBioInitial;
+    const unchangedName = !isAdmin || fullName === state.profileFullNameInitial;
+    const unchanged = unchangedName && bio === state.profileBioInitial;
     if (unchanged) return;
     await api('/api/profile/me', {
       method: 'PATCH',
-      body: JSON.stringify({ full_name: fullName, bio }),
+      body: JSON.stringify({
+        full_name: isAdmin ? fullName : state.profileFullNameInitial,
+        bio,
+      }),
     });
     toast('Профиль обновлен');
     const me = await api('/api/auth/me');
@@ -185,6 +201,24 @@ E.profileSessionsRevokeOthers?.addEventListener('click', async () => {
   await loadProfileSessions();
   if (state.view === 'security') await loadSecurity();
 });
+E.profilePostOpenModal?.addEventListener('click', () => {
+  E.profilePostModal?.classList.remove('hidden');
+});
+E.profilePostCloseModal?.addEventListener('click', () => {
+  E.profilePostModal?.classList.add('hidden');
+});
+E.profilePostModal?.addEventListener('click', (e) => {
+  if (e.target === E.profilePostModal) E.profilePostModal.classList.add('hidden');
+});
+E.passwordOpenModal?.addEventListener('click', () => {
+  E.passwordModal?.classList.remove('hidden');
+});
+E.passwordCloseModal?.addEventListener('click', () => {
+  E.passwordModal?.classList.add('hidden');
+});
+E.passwordModal?.addEventListener('click', (e) => {
+  if (e.target === E.passwordModal) E.passwordModal.classList.add('hidden');
+});
 
 E.passwordForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -202,6 +236,7 @@ E.passwordForm.addEventListener('submit', async (e) => {
     const me = await api('/api/auth/me');
     state.user = me.user;
     initAuthView();
+    E.passwordModal?.classList.add('hidden');
     await setView('wall');
   } catch (err) {
     toast(err.message || 'Не удалось обновить пароль', true);
@@ -327,8 +362,18 @@ E.taskRequestForm?.addEventListener('submit', async (e) => {
     }),
   });
   E.taskRequestForm.reset();
+  E.taskRequestCreateModal?.classList.add('hidden');
   toast('Запрос отправлен администратору');
   await loadTaskRequests();
+});
+E.taskRequestOpenCreate?.addEventListener('click', () => {
+  E.taskRequestCreateModal?.classList.remove('hidden');
+});
+E.taskRequestCreateClose?.addEventListener('click', () => {
+  E.taskRequestCreateModal?.classList.add('hidden');
+});
+E.taskRequestCreateModal?.addEventListener('click', (e) => {
+  if (e.target === E.taskRequestCreateModal) E.taskRequestCreateModal.classList.add('hidden');
 });
 
 E.taskDue?.addEventListener('input', () => {
@@ -467,8 +512,18 @@ E.docForm.addEventListener('submit', async (e) => {
     toast('Документ добавлен');
   }
   E.docForm.reset();
+  E.docCreateModal?.classList.add('hidden');
   await loadDocs();
   await loadStats();
+});
+E.docOpenModal?.addEventListener('click', () => {
+  E.docCreateModal?.classList.remove('hidden');
+});
+E.docCreateClose?.addEventListener('click', () => {
+  E.docCreateModal?.classList.add('hidden');
+});
+E.docCreateModal?.addEventListener('click', (e) => {
+  if (e.target === E.docCreateModal) E.docCreateModal.classList.add('hidden');
 });
 
 E.userForm.addEventListener('submit', async (e) => {
@@ -821,6 +876,25 @@ E.reportsPeriod?.addEventListener('change', async () => {
   if (state.view === 'reports') await loadReports();
 });
 
+E.reportsOpenGoal?.addEventListener('click', () => {
+  E.goalModal?.classList.remove('hidden');
+});
+E.reportsOpenRisk?.addEventListener('click', () => {
+  E.riskModal?.classList.remove('hidden');
+});
+E.goalClose?.addEventListener('click', () => {
+  E.goalModal?.classList.add('hidden');
+});
+E.riskClose?.addEventListener('click', () => {
+  E.riskModal?.classList.add('hidden');
+});
+E.goalModal?.addEventListener('click', (e) => {
+  if (e.target === E.goalModal) E.goalModal.classList.add('hidden');
+});
+E.riskModal?.addEventListener('click', (e) => {
+  if (e.target === E.riskModal) E.riskModal.classList.add('hidden');
+});
+
 async function downloadReportsFile(format) {
   const period = E.reportsPeriod?.value || state.reportsPeriod || 'week';
   const token = getToken();
@@ -913,6 +987,7 @@ E.goalForm?.addEventListener('submit', async (e) => {
       }),
     });
     E.goalForm.reset();
+    E.goalModal?.classList.add('hidden');
     toast('Цель создана');
     await loadReports();
   } catch (err) {
@@ -944,6 +1019,7 @@ E.riskForm?.addEventListener('submit', async (e) => {
       }),
     });
     E.riskForm.reset();
+    E.riskModal?.classList.add('hidden');
     toast('Риск добавлен');
     await loadReports();
   } catch (err) {
@@ -981,6 +1057,20 @@ E.orgHeadUnit?.addEventListener('change', async () => {
   await loadOrgHeadCandidates(unitId);
 });
 
+E.orgHeadOpenModal?.addEventListener('click', async () => {
+  if (state.user?.role !== 'admin') return;
+  await loadOrgHeadAdminPanel();
+  E.orgHeadAdmin?.classList.remove('hidden');
+});
+
+E.orgHeadCloseModal?.addEventListener('click', () => {
+  E.orgHeadAdmin?.classList.add('hidden');
+});
+
+E.orgHeadAdmin?.addEventListener('click', (e) => {
+  if (e.target === E.orgHeadAdmin) E.orgHeadAdmin.classList.add('hidden');
+});
+
 E.orgHeadRefresh?.addEventListener('click', async () => {
   await loadMetaOptions();
   await loadOrgHeadAdminPanel();
@@ -1009,6 +1099,7 @@ E.orgHeadAssign?.addEventListener('click', async () => {
   await loadMetaOptions();
   await loadOrgStructure();
   if (state.user.role === 'admin') await loadUsers();
+  E.orgHeadAdmin?.classList.add('hidden');
 });
 
 E.notificationsRefresh?.addEventListener('click', async () => {

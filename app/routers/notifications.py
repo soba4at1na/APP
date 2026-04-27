@@ -31,6 +31,17 @@ def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _resolve_friend_requests_target_column(conn) -> str | None:
+    try:
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(friend_requests)").fetchall()}
+    except Exception:
+        return None
+    for candidate in ("target_id", "target_user_id", "to_user_id"):
+        if candidate in cols:
+            return candidate
+    return None
+
+
 def _build_snapshot(user: dict) -> dict:
     user_id = int(user["id"])
     role = str(user["role"] if "role" in user.keys() else "")
@@ -44,13 +55,16 @@ def _build_snapshot(user: dict) -> dict:
             ).fetchone()[0]
             or 0,
         )
-        friend_requests_incoming = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM friend_requests WHERE target_id = ? AND status = 'pending'",
-                (user_id,),
-            ).fetchone()[0]
-            or 0,
-        )
+        friend_requests_incoming = 0
+        target_col = _resolve_friend_requests_target_column(conn)
+        if target_col:
+            friend_requests_incoming = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM friend_requests WHERE {target_col} = ? AND status = 'pending'",
+                    (user_id,),
+                ).fetchone()[0]
+                or 0,
+            )
         if role == "admin":
             tasks_open = int(
                 conn.execute(

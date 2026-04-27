@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Корпоративный портал</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260424q" />
+  <link rel="stylesheet" href="/static/styles.css?v=20260427c" />
 </head>
 <body>
   <div id="login-screen" class="login-screen">
@@ -61,16 +61,27 @@
       <section class="center" id="views">
         <section id="view-wall" class="view card hidden">
           <h2>Стена</h2>
-          <form id="post-form" class="form-col">
-            <input id="post-title" placeholder="Заголовок (необязательно)" maxlength="150" />
-            <textarea id="post-text" placeholder="Поделитесь новостью или апдейтом..." minlength="3" required></textarea>
-            <div class="row">
-              <label id="publish-wrap" class="checkbox hidden"><input id="post-published" type="checkbox" checked /> Опубликовать</label>
-              <button id="post-submit-btn" type="submit">Опубликовать</button>
-              <button id="post-cancel-edit" type="button" class="ghost hidden">Отменить редактирование</button>
+          <div class="row">
+            <button id="post-open-modal" type="button">Новая запись</button>
+          </div>
+          <div id="post-modal" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Публикация на стене</h3>
+                <button id="post-close-modal" type="button" class="ghost">Закрыть</button>
+              </div>
+              <form id="post-form" class="form-col">
+                <input id="post-title" placeholder="Заголовок (необязательно)" maxlength="150" />
+                <textarea id="post-text" placeholder="Поделитесь новостью или апдейтом..." minlength="3" required></textarea>
+                <div class="row">
+                  <label id="publish-wrap" class="checkbox hidden"><input id="post-published" type="checkbox" checked /> Опубликовать</label>
+                  <button id="post-submit-btn" type="submit">Опубликовать</button>
+                  <button id="post-cancel-edit" type="button" class="ghost hidden">Отменить редактирование</button>
+                </div>
+                <small id="publish-hint" class="hint hidden">Для администратора: если галочка снята, пост сохранится как черновик и не будет виден сотрудникам.</small>
+              </form>
             </div>
-            <small id="publish-hint" class="hint hidden">Для администратора: если галочка снята, пост сохранится как черновик и не будет виден сотрудникам.</small>
-          </form>
+          </div>
           <div id="post-list" class="stack"></div>
         </section>
 
@@ -78,7 +89,6 @@
           <h2>Профиль</h2>
           <form id="profile-form" class="form-col max-500">
             <input id="profile-fullname" placeholder="ФИО" minlength="2" required />
-            <div id="profile-org-link" class="hint"></div>
             <div id="profile-work-info" class="hint"></div>
             <div id="profile-hr" class="hint"></div>
             <label for="profile-bio">О себе</label>
@@ -98,23 +108,45 @@
           </section>
           <section id="profile-posts-block">
             <h3>Моя лента</h3>
-            <form id="profile-post-form" class="form-col max-500 hidden">
-              <input id="profile-post-title" placeholder="Заголовок (необязательно)" maxlength="150" />
-              <textarea id="profile-post-text" placeholder="Что нового?" minlength="3" required></textarea>
-              <div class="row">
-                <button id="profile-post-submit-btn" type="submit">Опубликовать</button>
-                <button id="profile-post-cancel-edit" type="button" class="ghost hidden">Отменить редактирование</button>
+            <div class="row">
+              <button id="profile-post-open-modal" type="button">Добавить запись</button>
+            </div>
+            <div id="profile-post-modal" class="modal-overlay hidden">
+              <div class="modal card">
+                <div class="row modal-head">
+                  <h3>Новая запись в личной ленте</h3>
+                  <button id="profile-post-close-modal" type="button" class="ghost">Закрыть</button>
+                </div>
+                <form id="profile-post-form" class="form-col max-500 hidden">
+                  <input id="profile-post-title" placeholder="Заголовок (необязательно)" maxlength="150" />
+                  <textarea id="profile-post-text" placeholder="Что нового?" minlength="3" required></textarea>
+                  <div class="row">
+                    <button id="profile-post-submit-btn" type="submit">Опубликовать</button>
+                    <button id="profile-post-cancel-edit" type="button" class="ghost hidden">Отменить редактирование</button>
+                  </div>
+                </form>
               </div>
-            </form>
+            </div>
             <div id="profile-post-list" class="stack"></div>
           </section>
           <h3>Смена пароля</h3>
-          <form id="password-form" class="form-col max-500">
-            <input id="password-current" type="password" placeholder="Текущий пароль" />
-            <input id="password-new" type="password" placeholder="Новый пароль" />
-            <input id="password-confirm" type="password" placeholder="Подтвердите новый пароль" />
-            <button type="submit">Обновить пароль</button>
-          </form>
+          <div class="row">
+            <button id="password-open-modal" type="button" class="ghost">Сменить пароль</button>
+          </div>
+          <div id="password-modal" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Смена пароля</h3>
+                <button id="password-close-modal" type="button" class="ghost">Закрыть</button>
+              </div>
+              <form id="password-form" class="form-col max-500">
+                <input id="password-current" type="password" placeholder="Текущий пароль" />
+                <input id="password-new" type="password" placeholder="Новый пароль" />
+                <input id="password-confirm" type="password" placeholder="Подтвердите новый пароль" />
+                <button type="submit">Обновить пароль</button>
+              </form>
+            </div>
+          </div>
         </section>
 
         <section id="view-public-profile" class="view card hidden">
@@ -124,16 +156,26 @@
 
         <section id="view-org" class="view card hidden">
           <h2>Организационная структура</h2>
-          <div id="org-head-admin" class="form-col hidden max-500">
-            <h3>Назначение руководителя подразделения</h3>
-            <select id="org-head-unit"></select>
-            <select id="org-head-user"></select>
-            <select id="org-head-prev-position"></select>
-            <div class="row">
-              <button id="org-head-assign" type="button">Назначить руководителя</button>
-              <button id="org-head-refresh" type="button" class="ghost">Обновить список</button>
+          <div class="row">
+            <button id="org-head-open-modal" type="button" class="hidden">Назначить руководителя</button>
+          </div>
+          <div id="org-head-admin" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Назначение руководителя подразделения</h3>
+                <button id="org-head-close-modal" type="button" class="ghost">Закрыть</button>
+              </div>
+              <div class="form-col max-500">
+                <select id="org-head-unit"></select>
+                <select id="org-head-user"></select>
+                <select id="org-head-prev-position"></select>
+                <div class="row">
+                  <button id="org-head-assign" type="button">Назначить руководителя</button>
+                  <button id="org-head-refresh" type="button" class="ghost">Обновить список</button>
+                </div>
+                <small id="org-head-current" class="hint"></small>
+              </div>
             </div>
-            <small id="org-head-current" class="hint"></small>
           </div>
           <div id="org-tree" class="org-tree"></div>
           <div id="org-unit-details" class="stack"></div>
@@ -155,24 +197,51 @@
                 <button id="task-create-close" type="button" class="ghost">Закрыть</button>
               </div>
               <form id="task-form" class="form-col hidden max-500">
-                <input id="task-title" placeholder="Название задачи" minlength="3" />
-                <textarea id="task-description" placeholder="Описание"></textarea>
-                <input id="task-assignee-search" placeholder="Найти сотрудника..." />
+                <label class="field-labeled" for="task-title">
+                  <span>Название задачи</span>
+                  <input id="task-title" placeholder="Например: Подготовить отчет" minlength="3" />
+                </label>
+                <label class="field-labeled" for="task-description">
+                  <span>Описание задачи</span>
+                  <textarea id="task-description" placeholder="Что нужно сделать"></textarea>
+                </label>
+                <label class="field-labeled" for="task-assignee-search">
+                  <span>Поиск исполнителя</span>
+                  <input id="task-assignee-search" placeholder="Начните вводить ФИО или логин..." />
+                </label>
                 <div class="row">
-                  <select id="task-assignee"></select>
-                  <select id="task-priority">
-                    <option value="low">Низкий</option>
-                    <option value="medium" selected>Средний</option>
-                    <option value="high">Высокий</option>
-                  </select>
+                  <label class="field-labeled compact" for="task-assignee">
+                    <span>Исполнитель</span>
+                    <select id="task-assignee"></select>
+                  </label>
+                  <label class="field-labeled compact" for="task-priority">
+                    <span>Приоритет</span>
+                    <select id="task-priority">
+                      <option value="low">Низкий</option>
+                      <option value="medium" selected>Средний</option>
+                      <option value="high">Высокий</option>
+                    </select>
+                  </label>
                 </div>
-                <input id="task-acceptor-search" placeholder="Найти проверяющего..." />
-                <select id="task-acceptor">
-                  <option value="">Проверяющий: постановщик задачи</option>
-                </select>
-                <input id="task-estimate-hours" type="number" min="0" max="500" step="0.5" placeholder="План, ч" />
+                <label class="field-labeled" for="task-acceptor-search">
+                  <span>Поиск проверяющего</span>
+                  <input id="task-acceptor-search" placeholder="Начните вводить ФИО или логин..." />
+                </label>
+                <label class="field-labeled" for="task-acceptor">
+                  <span>Проверяющий</span>
+                  <select id="task-acceptor">
+                    <option value="">Проверяющий: постановщик задачи</option>
+                  </select>
+                </label>
+                <label class="field-labeled" for="task-estimate-hours">
+                  <span>Плановые часы</span>
+                  <input id="task-estimate-hours" type="number" min="0" max="500" step="0.5" placeholder="Например: 8" />
+                </label>
                 <small id="task-assignee-load" class="hint"></small>
-                <input id="task-due" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
+                <label class="field-labeled" for="task-due">
+                  <span>Срок выполнения</span>
+                  <input id="task-due" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
+                </label>
                 <button type="submit">Создать задачу</button>
               </form>
             </div>
@@ -186,35 +255,50 @@
               </div>
               <div class="row">
                 <div id="task-filter-user-wrap">
-                  <select id="task-filter-user">
-                    <option value="">Все исполнители</option>
-                  </select>
+                  <label class="field-labeled compact" for="task-filter-user">
+                    <span>Исполнитель</span>
+                    <select id="task-filter-user">
+                      <option value="">Все исполнители</option>
+                    </select>
+                  </label>
                 </div>
                 <div id="task-filter-department-wrap">
-                  <select id="task-filter-department">
-                    <option value="">Все отделы</option>
-                  </select>
+                  <label class="field-labeled compact" for="task-filter-department">
+                    <span>Отдел</span>
+                    <select id="task-filter-department">
+                      <option value="">Все отделы</option>
+                    </select>
+                  </label>
                 </div>
                 <div id="task-filter-acceptor-wrap">
-                  <select id="task-filter-acceptor">
-                    <option value="">Все проверяющие</option>
-                  </select>
+                  <label class="field-labeled compact" for="task-filter-acceptor">
+                    <span>Проверяющий</span>
+                    <select id="task-filter-acceptor">
+                      <option value="">Все проверяющие</option>
+                    </select>
+                  </label>
                 </div>
-                <select id="task-filter-status">
-                  <option value="">Все статусы</option>
-                  <option value="new">Новая</option>
-                  <option value="overdue">Просрочена</option>
-                  <option value="in_progress">В работе</option>
-                  <option value="pending_review">На проверке</option>
-                  <option value="rework">На доработке</option>
-                  <option value="archived">В архиве</option>
-                </select>
-                <select id="task-filter-priority">
-                  <option value="">Все приоритеты</option>
-                  <option value="low">Низкий</option>
-                  <option value="medium">Средний</option>
-                  <option value="high">Высокий</option>
-                </select>
+                <label class="field-labeled compact" for="task-filter-status">
+                  <span>Статус</span>
+                  <select id="task-filter-status">
+                    <option value="">Все статусы</option>
+                    <option value="new">Новая</option>
+                    <option value="overdue">Просрочена</option>
+                    <option value="in_progress">В работе</option>
+                    <option value="pending_review">На проверке</option>
+                    <option value="rework">На доработке</option>
+                    <option value="archived">В архиве</option>
+                  </select>
+                </label>
+                <label class="field-labeled compact" for="task-filter-priority">
+                  <span>Приоритет</span>
+                  <select id="task-filter-priority">
+                    <option value="">Все приоритеты</option>
+                    <option value="low">Низкий</option>
+                    <option value="medium">Средний</option>
+                    <option value="high">Высокий</option>
+                  </select>
+                </label>
                 <button id="task-filter-apply" class="ghost">Применить</button>
                 <button id="task-filter-reset" class="ghost">Сброс</button>
                 <button id="task-filter-my-review" class="ghost" type="button">Только на моей проверке</button>
@@ -272,7 +356,16 @@
 
         <section id="view-task-requests" class="view card hidden">
           <h2>Запросы на постановку задач</h2>
-          <form id="task-request-form" class="form-col hidden max-500">
+          <div class="row">
+            <button id="task-request-open-create" type="button">Новый запрос</button>
+          </div>
+          <div id="task-request-create-modal" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Создание запроса на задачу</h3>
+                <button id="task-request-create-close" type="button" class="ghost">Закрыть</button>
+              </div>
+              <form id="task-request-form" class="form-col hidden max-500">
             <input id="task-request-target-search" placeholder="Найти сотрудника..." />
             <select id="task-request-target"></select>
             <small id="task-request-target-load" class="hint"></small>
@@ -288,7 +381,9 @@
               <input id="task-request-due" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
             </div>
             <button type="submit">Отправить запрос администратору</button>
-          </form>
+              </form>
+            </div>
+          </div>
           <div class="row">
             <input id="task-request-search" placeholder="Поиск по заявкам" />
             <select id="task-request-filter-status">
@@ -310,6 +405,8 @@
               <option value="week">Период: неделя</option>
               <option value="month">Период: месяц</option>
             </select>
+            <button id="reports-open-goal" type="button">Создать цель (OKR/KPI)</button>
+            <button id="reports-open-risk" class="ghost" type="button">Добавить риск</button>
             <button id="reports-export-json" class="ghost" type="button">Скачать JSON</button>
             <button id="reports-export-html" class="ghost" type="button">Скачать HTML</button>
             <button id="reports-export-pdf" class="ghost" type="button">Печатная форма (PDF)</button>
@@ -326,81 +423,32 @@
             <div id="reports-sla" class="stack"></div>
             <div id="reports-planfact" class="stack"></div>
             <div id="reports-capacity" class="stack"></div>
+            <div id="reports-execution" class="stack"></div>
             <div id="reports-goals" class="stack"></div>
             <div id="reports-risks" class="stack"></div>
-          </div>
-          <div class="reports-grid reports-manage-grid">
-            <div class="task report-card">
-              <strong>Цели (OKR/KPI)</strong>
-              <form id="goal-form" class="form-col">
-                <input id="goal-title" placeholder="Название цели" minlength="3" />
-                <textarea id="goal-description" placeholder="Описание цели"></textarea>
-                <div class="row">
-                  <select id="goal-owner"></select>
-                  <select id="goal-status">
-                    <option value="active">Активна</option>
-                    <option value="on_hold">На паузе</option>
-                    <option value="completed">Завершена</option>
-                  </select>
-                </div>
-                <div class="row">
-                  <input id="goal-target" type="number" min="0" max="1000000" placeholder="Целевое значение" />
-                  <input id="goal-current" type="number" min="0" max="1000000" placeholder="Текущее значение" />
-                </div>
-                <div class="row">
-                  <input id="goal-period-start" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
-                  <input id="goal-period-end" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
-                </div>
-                <button id="goal-submit" type="submit">Создать цель</button>
-              </form>
-            </div>
-            <div class="task report-card">
-              <strong>Реестр рисков</strong>
-              <form id="risk-form" class="form-col">
-                <select id="risk-task"></select>
-                <input id="risk-title" placeholder="Название риска" minlength="3" />
-                <textarea id="risk-description" placeholder="Описание риска"></textarea>
-                <div class="row">
-                  <select id="risk-owner"></select>
-                  <select id="risk-status">
-                    <option value="open">Открыт</option>
-                    <option value="mitigated">Снижен</option>
-                    <option value="accepted">Принят</option>
-                    <option value="closed">Закрыт</option>
-                  </select>
-                </div>
-                <div class="row">
-                  <select id="risk-probability">
-                    <option value="1">Вероятность 1</option>
-                    <option value="2">Вероятность 2</option>
-                    <option value="3" selected>Вероятность 3</option>
-                    <option value="4">Вероятность 4</option>
-                    <option value="5">Вероятность 5</option>
-                  </select>
-                  <select id="risk-impact">
-                    <option value="1">Влияние 1</option>
-                    <option value="2">Влияние 2</option>
-                    <option value="3" selected>Влияние 3</option>
-                    <option value="4">Влияние 4</option>
-                    <option value="5">Влияние 5</option>
-                  </select>
-                </div>
-                <input id="risk-deadline" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" />
-                <button id="risk-submit" type="submit">Добавить риск</button>
-              </form>
-            </div>
           </div>
         </section>
 
         <section id="view-docs" class="view card hidden">
           <h2>Документы</h2>
-          <form id="doc-form" class="form-col hidden max-500">
-            <input id="doc-title" placeholder="Название" />
-            <input id="doc-url" placeholder="Ссылка (если без загрузки файла)" />
-            <input id="doc-file" type="file" />
-            <textarea id="doc-description" placeholder="Описание"></textarea>
-            <button type="submit">Добавить документ</button>
-          </form>
+          <div class="row">
+            <button id="doc-open-modal" type="button">Добавить документ</button>
+          </div>
+          <div id="doc-create-modal" class="modal-overlay hidden">
+            <div class="modal card">
+              <div class="row modal-head">
+                <h3>Добавление документа</h3>
+                <button id="doc-create-close" type="button" class="ghost">Закрыть</button>
+              </div>
+              <form id="doc-form" class="form-col hidden max-500">
+                <input id="doc-title" placeholder="Название" />
+                <input id="doc-url" placeholder="Ссылка (если без загрузки файла)" />
+                <input id="doc-file" type="file" />
+                <textarea id="doc-description" placeholder="Описание"></textarea>
+                <button type="submit">Добавить документ</button>
+              </form>
+            </div>
+          </div>
           <div class="row">
             <input id="docs-search" placeholder="Поиск по документам (название, описание, ссылка, автор)" />
             <select id="docs-type-filter">
@@ -570,10 +618,14 @@
             <button id="friends-refresh" class="ghost">Обновить</button>
           </div>
           <input id="friends-search" placeholder="Поиск по друзьям и заявкам (ФИО, логин, должность, отдел, подразделение)" />
-          <h3>Входящие заявки</h3>
-          <div id="friends-incoming-list" class="stack"></div>
-          <h3>Исходящие заявки</h3>
-          <div id="friends-outgoing-list" class="stack"></div>
+          <details id="friends-incoming-details" class="friends-group" open>
+            <summary id="friends-incoming-summary">Входящие заявки (0)</summary>
+            <div id="friends-incoming-list" class="stack"></div>
+          </details>
+          <details id="friends-outgoing-details" class="friends-group" open>
+            <summary id="friends-outgoing-summary">Исходящие заявки (0)</summary>
+            <div id="friends-outgoing-list" class="stack"></div>
+          </details>
           <h3>Мои друзья</h3>
           <div id="friends-list" class="stack"></div>
           <h3>Найти пользователей</h3>
@@ -594,20 +646,9 @@
         </section>
       </section>
 
-      <aside class="right-col">
-        <div class="card widget">
-          <h3>Статистика</h3>
-          <div id="stats" class="stack"></div>
-        </div>
-        <div class="card widget">
-          <div class="row">
-            <h3>Уведомления</h3>
-            <button id="notifications-refresh" type="button" class="ghost">Обновить</button>
-            <button id="notifications-mark-read" type="button" class="ghost hidden">Отметить все прочитанным</button>
-          </div>
-          <div id="notifications-list" class="stack"></div>
-        </div>
-      </aside>
+      <div id="stats" class="hidden"></div>
+      <div id="notifications-list" class="hidden"></div>
+      <button id="notifications-refresh" type="button" class="hidden">Обновить</button>
     </main>
 
     <div id="msg" class="toast"></div>
@@ -659,10 +700,81 @@
         </div>
       </div>
     </div>
+
+    <div id="goal-modal" class="modal-overlay hidden">
+      <div class="modal card">
+        <div class="row modal-head">
+          <h3>Создание цели (OKR/KPI)</h3>
+          <button id="goal-close" type="button" class="ghost">Закрыть</button>
+        </div>
+        <form id="goal-form" class="form-col max-500">
+          <label class="field-labeled" for="goal-title"><span>Название цели</span><input id="goal-title" placeholder="Например: Сократить просрочки" minlength="3" /></label>
+          <label class="field-labeled" for="goal-description"><span>Описание цели</span><textarea id="goal-description" placeholder="Что хотим получить"></textarea></label>
+          <div class="row">
+            <label class="field-labeled compact" for="goal-owner"><span>Владелец</span><select id="goal-owner"></select></label>
+            <label class="field-labeled compact" for="goal-status"><span>Статус</span><select id="goal-status">
+              <option value="active">Активна</option>
+              <option value="on_hold">На паузе</option>
+              <option value="completed">Завершена</option>
+            </select></label>
+          </div>
+          <div class="row">
+            <label class="field-labeled compact" for="goal-target"><span>Целевое значение</span><input id="goal-target" type="number" min="0" max="1000000" placeholder="Например: 100" /></label>
+            <label class="field-labeled compact" for="goal-current"><span>Текущее значение</span><input id="goal-current" type="number" min="0" max="1000000" placeholder="Например: 40" /></label>
+          </div>
+          <div class="row">
+            <label class="field-labeled compact" for="goal-period-start"><span>Начало периода</span><input id="goal-period-start" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" /></label>
+            <label class="field-labeled compact" for="goal-period-end"><span>Конец периода</span><input id="goal-period-end" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" /></label>
+          </div>
+          <button id="goal-submit" type="submit">Создать цель</button>
+        </form>
+      </div>
+    </div>
+
+    <div id="risk-modal" class="modal-overlay hidden">
+      <div class="modal card">
+        <div class="row modal-head">
+          <h3>Добавление риска</h3>
+          <button id="risk-close" type="button" class="ghost">Закрыть</button>
+        </div>
+        <form id="risk-form" class="form-col max-500">
+          <label class="field-labeled" for="risk-task"><span>Связанная задача</span><select id="risk-task"></select></label>
+          <label class="field-labeled" for="risk-title"><span>Название риска</span><input id="risk-title" placeholder="Например: Просрочка релиза" minlength="3" /></label>
+          <label class="field-labeled" for="risk-description"><span>Описание риска</span><textarea id="risk-description" placeholder="Кратко, в чем риск"></textarea></label>
+          <div class="row">
+            <label class="field-labeled compact" for="risk-owner"><span>Ответственный</span><select id="risk-owner"></select></label>
+            <label class="field-labeled compact" for="risk-status"><span>Статус риска</span><select id="risk-status">
+              <option value="open">Открыт</option>
+              <option value="mitigated">Снижен</option>
+              <option value="accepted">Принят</option>
+              <option value="closed">Закрыт</option>
+            </select></label>
+          </div>
+          <div class="row">
+            <label class="field-labeled compact" for="risk-probability"><span>Вероятность (1-5)</span><select id="risk-probability">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3" selected>3</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+            </select></label>
+            <label class="field-labeled compact" for="risk-impact"><span>Влияние (1-5)</span><select id="risk-impact">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3" selected>3</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+            </select></label>
+          </div>
+          <label class="field-labeled" for="risk-deadline"><span>Срок реакции</span><input id="risk-deadline" type="datetime-local" min="2000-01-01T00:00" max="2099-12-31T23:59" /></label>
+          <button id="risk-submit" type="submit">Добавить риск</button>
+        </form>
+      </div>
+    </div>
   </div>
 
-  <script src="/static/js/core.js?v=20260424q"></script>
-  <script src="/static/js/views.js?v=20260424q"></script>
-  <script src="/static/js/events.js?v=20260424q"></script>
+  <script src="/static/js/core.js?v=20260427c"></script>
+  <script src="/static/js/views.js?v=20260427c"></script>
+  <script src="/static/js/events.js?v=20260427c"></script>
 </body>
 </html>

@@ -74,11 +74,20 @@ class TaskUpdatePayload(BaseModel):
     spent_hours: float | None = Field(default=None, ge=0, le=500)
     review_comment: str | None = Field(default=None, max_length=1000)
     executor_comment: str | None = Field(default=None, max_length=1000)
+    executor_artifact_url: str | None = Field(default=None, max_length=600)
+    executor_artifact_title: str | None = Field(default=None, max_length=160)
 
 
 class TaskReviewPayload(BaseModel):
     approve: bool
     comment: str | None = Field(default=None, max_length=1000)
+
+
+class TaskWorklogCreatePayload(BaseModel):
+    hours: float = Field(gt=0, le=24)
+    comment: str = Field(min_length=3, max_length=1000)
+    artifact_url: str | None = Field(default=None, max_length=600)
+    artifact_title: str | None = Field(default=None, max_length=160)
 
 
 class TaskRequestCreatePayload(BaseModel):
