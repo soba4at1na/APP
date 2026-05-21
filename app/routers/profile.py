@@ -55,10 +55,11 @@ def update_profile(payload: ProfilePayload, request: Request, user=Depends(curre
 
         current_full_name = (current_row["full_name"] or "").strip()
         requested_full_name = payload.full_name.strip()
-        if user.get("role") != "admin" and requested_full_name != current_full_name:
+        is_admin = str(user["role"]) == "admin"
+        if not is_admin and requested_full_name != current_full_name:
             raise HTTPException(status_code=403, detail="Изменение ФИО доступно только администратору")
 
-        target_full_name = requested_full_name if user.get("role") == "admin" else current_full_name
+        target_full_name = requested_full_name if is_admin else current_full_name
         conn.execute(
             """
             UPDATE users

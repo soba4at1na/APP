@@ -40,6 +40,7 @@ def get_org_structure(user=Depends(current_user)) -> dict:
                 h.full_name AS head_name,
                 h.username AS head_username,
                 h.position AS head_position,
+                COALESCE(hou.name, h.department, '') AS head_department,
                 (
                     SELECT COUNT(*)
                     FROM users m
@@ -47,6 +48,7 @@ def get_org_structure(user=Depends(current_user)) -> dict:
                 ) AS members_count
             FROM org_units u
             LEFT JOIN users h ON h.id = u.head_user_id
+            LEFT JOIN org_units hou ON hou.id = h.org_unit_id
             ORDER BY COALESCE(u.parent_id, 0), u.name COLLATE NOCASE
             """
         ).fetchall()
@@ -60,6 +62,7 @@ def get_org_structure(user=Depends(current_user)) -> dict:
                 "head_name": r["head_name"] or "",
                 "head_username": r["head_username"] or "",
                 "head_position": r["head_position"] or "",
+                "head_department": r["head_department"] or "",
                 "members_count": int(r["members_count"] or 0),
             }
             for r in rows
@@ -82,10 +85,11 @@ def get_org_unit(unit_id: int, user=Depends(current_user)) -> dict:
                 h.full_name AS head_name,
                 h.username AS head_username,
                 h.position AS head_position,
-                h.department AS head_department
+                COALESCE(hou.name, h.department, '') AS head_department
             FROM org_units u
             LEFT JOIN org_units p ON p.id = u.parent_id
             LEFT JOIN users h ON h.id = u.head_user_id
+            LEFT JOIN org_units hou ON hou.id = h.org_unit_id
             WHERE u.id = ?
             """,
             (unit_id,),
@@ -122,9 +126,10 @@ def get_org_unit(unit_id: int, user=Depends(current_user)) -> dict:
                 u.full_name,
                 u.role,
                 u.position,
-                u.department,
+                COALESCE(ou.name, u.department, '') AS department,
                 CASE WHEN u.id = ? THEN 1 ELSE 0 END AS is_head
             FROM users u
+            LEFT JOIN org_units ou ON ou.id = u.org_unit_id
             WHERE u.org_unit_id = ? AND u.is_active = 1
             ORDER BY is_head DESC, u.full_name COLLATE NOCASE
             """,
@@ -195,7 +200,7 @@ def get_org_head_options(unit_id: int, user=Depends(current_user)) -> dict:
                 u.username,
                 u.full_name,
                 u.position,
-                u.department,
+                COALESCE(ou.name, u.department, '') AS department,
                 u.org_unit_id,
                 ou.name AS org_unit_name
             FROM users u

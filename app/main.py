@@ -25,7 +25,7 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "app" / "templates"))
 
 async def automation_worker(stop_event: asyncio.Event) -> None:
     while not stop_event.is_set():
-        process_all_automations()
+        await asyncio.to_thread(process_all_automations)
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=AUTOMATION_INTERVAL_SECONDS)
         except asyncio.TimeoutError:
@@ -38,7 +38,6 @@ async def on_startup() -> None:
     ensure_security_settings_seeded()
     ensure_integrity_baseline()
     ensure_threat_feeds_initialized()
-    process_all_automations()
     stop_event = asyncio.Event()
     app.state.automation_stop_event = stop_event
     app.state.automation_task = asyncio.create_task(automation_worker(stop_event))

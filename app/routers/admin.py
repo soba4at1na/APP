@@ -42,7 +42,7 @@ def list_users(user=Depends(current_user)) -> dict:
             """
             SELECT
                 u.id, u.username, u.full_name, u.role, u.is_active, u.created_at,
-                u.position, u.department, u.org_unit_id, ou.name AS org_unit_name,
+                u.position, COALESCE(ou.name, u.department, '') AS department, u.org_unit_id, ou.name AS org_unit_name,
                 u.bio, u.hire_date, u.hire_position, u.force_password_change,
                 (
                     SELECT COUNT(*)

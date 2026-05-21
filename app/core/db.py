@@ -458,6 +458,9 @@ def init_db() -> None:
                 FOREIGN KEY (parent_id) REFERENCES org_units(id) ON DELETE SET NULL,
                 FOREIGN KEY (head_user_id) REFERENCES users(id) ON DELETE SET NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_users_org_unit_id
+            ON users(org_unit_id);
             """
         )
 
@@ -485,6 +488,81 @@ def init_db() -> None:
         add_column_if_missing(conn, "sessions", "device_id", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "sessions", "ip_address", "TEXT DEFAULT ''")
         add_column_if_missing(conn, "sessions", "user_agent", "TEXT DEFAULT ''")
+        # Legacy cleanup: обнуляем "битые" ссылки users.org_unit_id, если подразделение удалено.
+        conn.execute(
+            """
+            UPDATE users
+            SET org_unit_id = NULL
+            WHERE org_unit_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM org_units ou WHERE ou.id = users.org_unit_id)
+            """
+        )
+        # Источник истины для текстового department — оргструктура.
+        conn.execute(
+            """
+            UPDATE users
+            SET department = COALESCE((SELECT ou.name FROM org_units ou WHERE ou.id = users.org_unit_id), '')
+            WHERE COALESCE(department, '') <> COALESCE((SELECT ou2.name FROM org_units ou2 WHERE ou2.id = users.org_unit_id), '')
+            """
+        )
+        # Гарантируем, что справочник должностей содержит все используемые значения.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO positions (name)
+            SELECT DISTINCT TRIM(position)
+            FROM users
+            WHERE COALESCE(TRIM(position), '') <> ''
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO positions (name)
+            SELECT DISTINCT TRIM(hire_position)
+            FROM users
+            WHERE COALESCE(TRIM(hire_position), '') <> ''
+            """
+        )
+        # Автосинхронизация denormalized-поля users.department по оргструктуре.
+        conn.executescript(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_users_department_sync_after_insert
+            AFTER INSERT ON users
+            FOR EACH ROW
+            BEGIN
+                UPDATE users
+                SET department = COALESCE((SELECT name FROM org_units WHERE id = NEW.org_unit_id), '')
+                WHERE id = NEW.id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_users_department_sync_after_org_change
+            AFTER UPDATE OF org_unit_id ON users
+            FOR EACH ROW
+            BEGIN
+                UPDATE users
+                SET department = COALESCE((SELECT name FROM org_units WHERE id = NEW.org_unit_id), '')
+                WHERE id = NEW.id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_org_units_name_propagate_to_users
+            AFTER UPDATE OF name ON org_units
+            FOR EACH ROW
+            BEGIN
+                UPDATE users
+                SET department = NEW.name
+                WHERE org_unit_id = NEW.id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_org_units_delete_cleanup_users
+            AFTER DELETE ON org_units
+            FOR EACH ROW
+            BEGIN
+                UPDATE users
+                SET org_unit_id = NULL,
+                    department = ''
+                WHERE org_unit_id = OLD.id;
+            END;
+            """
+        )
         conn.execute(
             """
             UPDATE tasks

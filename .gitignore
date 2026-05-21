@@ -1,1 +1,6 @@
 /data/threat_feeds/
+__pycache__/
+*.pyc
+.venv/
+.idea/
+uvicorn-*.log

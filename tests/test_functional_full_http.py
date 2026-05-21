@@ -203,6 +203,14 @@ class FullFunctionalHttpTests(unittest.TestCase):
             "/api/profile/me",
             method="PATCH",
             token=qa_token,
+            payload={"full_name": f"{full_name} Самостоятельно", "bio": "Попытка смены ФИО"},
+        )
+        self.assertEqual(status, 403)
+
+        status, _, _ = api_call(
+            "/api/profile/me",
+            method="PATCH",
+            token=qa_token,
             payload={"full_name": f"{full_name} Обновлен", "bio": "Автотест био"},
         )
         self.assertEqual(status, 200)

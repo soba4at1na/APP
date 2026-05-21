@@ -1,9 +1,26 @@
 # Corporate Portal (VK-wall style)
 
-Локальное приложение без Docker:
+Локальное приложение:
 - Backend: FastAPI
 - DB: SQLite
 - Frontend: HTML/CSS/JS (интерфейс в стиле ленты/стены)
+
+## Быстрый старт через Docker
+
+```powershell
+cd C:\Users\Egor\Desktop\Влацкая\Курсовая\APP
+docker compose up --build
+```
+
+Открыть в браузере: http://127.0.0.1:8010
+
+Данные приложения хранятся в локальной папке `data`, которая подключается в контейнер как volume. Поэтому текущая база `data/portal.db`, загруженные документы и локальные базы угроз сохраняются после перезапуска/пересборки контейнера.
+
+Остановить:
+
+```powershell
+docker compose down
+```
 
 ## Быстрый старт (Windows PowerShell)
 

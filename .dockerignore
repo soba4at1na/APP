@@ -1,0 +1,10 @@
+.git
+.idea
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.log
+uvicorn-*.log
+tests
+data
